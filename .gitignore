@@ -1,0 +1,25 @@
+# Dependencies & Build
+node_modules/
+dist/
+.vite/
+
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+
+# Local Database & Uploads
+server/poonthalir.db
+server/poonthalir.db-*
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+server/uploads/
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db
+qa-screenshots/
+
