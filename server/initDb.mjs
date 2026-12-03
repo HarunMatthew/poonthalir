@@ -301,7 +301,7 @@ export async function initSchema(db) {
       admin_notes TEXT,
       idempotency_key TEXT UNIQUE,
       payment_method TEXT NOT NULL DEFAULT 'pay_at_store',
-      payment_status TEXT NOT NULL DEFAULT 'pending_payment' CHECK (payment_status IN ('pending_payment', 'paid_at_store', 'refunded')),
+      payment_status TEXT NOT NULL DEFAULT 'pending_payment' CHECK (payment_status IN ('pending_payment', 'paid_at_store', 'paid_upi', 'paid_cashfree', 'refunded')),
       order_status TEXT NOT NULL DEFAULT 'new_order' CHECK (
         order_status IN ('new_order', 'accepted', 'preparing', 'ready_for_pickup', 'collected', 'cancelled')
       ),
@@ -623,8 +623,590 @@ export async function initSchema(db) {
     );
   `);
 
+  await db.exec(`
+    CREATE TABLE IF NOT EXISTS upi_payment_accounts (
+      id TEXT PRIMARY KEY,
+      upi_id TEXT NOT NULL,
+      display_name TEXT NOT NULL,
+      account_type TEXT NOT NULL DEFAULT 'personal' CHECK (account_type IN ('personal', 'business')),
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_by_admin TEXT,
+      created_at TEXT NOT NULL DEFAULT ${NOW_DEFAULT},
+      deactivated_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS upi_payment_attempts (
+      id TEXT PRIMARY KEY,
+      order_id TEXT NOT NULL REFERENCES customer_orders(id) ON DELETE CASCADE,
+      order_number TEXT NOT NULL,
+      receiving_upi_id TEXT NOT NULL,
+      receiving_display_name TEXT NOT NULL,
+      account_type TEXT NOT NULL DEFAULT 'personal' CHECK (account_type IN ('personal', 'business')),
+      amount REAL NOT NULL CHECK (amount > 0),
+      upi_uri TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'PAYMENT_PENDING' CHECK (
+        status IN ('PAYMENT_PENDING', 'UTR_SUBMITTED', 'EXPIRED', 'CANCELLED', 'PAID')
+      ),
+      utr_reference TEXT,
+      utr_submitted_at TEXT,
+      expires_at TEXT NOT NULL,
+      verified_amount REAL,
+      verified_by_admin_id TEXT,
+      verified_by_admin_email TEXT,
+      verified_at TEXT,
+      created_at TEXT NOT NULL DEFAULT ${NOW_DEFAULT},
+      updated_at TEXT NOT NULL DEFAULT ${NOW_DEFAULT}
+    );
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_upi_attempts_one_paid_per_order
+      ON upi_payment_attempts(order_id) WHERE status = 'PAID';
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_upi_attempts_one_active_per_order
+      ON upi_payment_attempts(order_id) WHERE status IN ('PAYMENT_PENDING', 'UTR_SUBMITTED');
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_upi_attempts_unique_paid_utr
+      ON upi_payment_attempts(lower(utr_reference)) WHERE status = 'PAID' AND utr_reference IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_upi_attempts_order ON upi_payment_attempts(order_id, created_at DESC);
+  `);
+
+  // Safe migration of customer_orders.payment_status CHECK constraint to include 'paid_upi'
+  if (db.isPostgres) {
+    const chk = await db.get(
+      `SELECT c.conname, pg_get_constraintdef(c.oid) AS def
+       FROM pg_constraint c
+       JOIN pg_class t ON t.oid = c.conrelid
+       JOIN pg_namespace n ON n.oid = t.relnamespace
+       WHERE n.nspname = 'public' AND t.relname = 'customer_orders'
+         AND c.contype = 'c' AND pg_get_constraintdef(c.oid) LIKE '%payment_status%'`
+    );
+    if (chk && (!chk.def.includes('paid_upi') || !chk.def.includes('paid_cashfree'))) {
+      const safeName = String(chk.conname).replace(/"/g, '');
+      await db.exec(`ALTER TABLE customer_orders DROP CONSTRAINT "${safeName}"`);
+      await db.exec(
+        `ALTER TABLE customer_orders ADD CONSTRAINT customer_orders_payment_status_check CHECK (payment_status IN ('pending_payment', 'paid_at_store', 'paid_upi', 'paid_cashfree', 'refunded'))`
+      );
+    }
+  } else {
+    const coMaster = await db.get("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'customer_orders'");
+    if (coMaster?.sql && (!coMaster.sql.includes("'paid_upi'") || !coMaster.sql.includes("'paid_cashfree'"))) {
+      const existingIndexes = await db.all(
+        "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'customer_orders' AND sql IS NOT NULL"
+      );
+      const existingTriggers = await db.all(
+        "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'customer_orders' AND sql IS NOT NULL"
+      );
+
+      // Safeguard 1: Execute PRAGMA foreign_keys = OFF outside the transaction
+      await db.exec('PRAGMA foreign_keys = OFF;');
+      try {
+        await db.transaction(async (tx) => {
+          await tx.exec(`
+            CREATE TABLE customer_orders_new (
+              id TEXT PRIMARY KEY,
+              order_number TEXT NOT NULL UNIQUE,
+              customer_name TEXT NOT NULL,
+              customer_mobile TEXT NOT NULL,
+              order_notes TEXT,
+              pickup_date TEXT NOT NULL,
+              pickup_slot_id TEXT REFERENCES pickup_slots(id) ON DELETE SET NULL,
+              pickup_slot_label TEXT NOT NULL,
+              subtotal REAL NOT NULL,
+              total_amount REAL NOT NULL,
+              promo_code TEXT,
+              promotion_id TEXT REFERENCES promotions(id) ON DELETE SET NULL,
+              promo_discount REAL NOT NULL DEFAULT 0,
+              loyalty_points_used INTEGER NOT NULL DEFAULT 0,
+              loyalty_discount REAL NOT NULL DEFAULT 0,
+              loyalty_points_earned INTEGER NOT NULL DEFAULT 0,
+              cancel_reason TEXT,
+              cancellation_requested INTEGER NOT NULL DEFAULT 0,
+              cancel_request_reason TEXT,
+              refund_amount REAL NOT NULL DEFAULT 0,
+              refund_notes TEXT,
+              admin_notes TEXT,
+              idempotency_key TEXT UNIQUE,
+              payment_method TEXT NOT NULL DEFAULT 'pay_at_store',
+              payment_status TEXT NOT NULL DEFAULT 'pending_payment' CHECK (payment_status IN ('pending_payment', 'paid_at_store', 'paid_upi', 'paid_cashfree', 'refunded')),
+              order_status TEXT NOT NULL DEFAULT 'new_order' CHECK (
+                order_status IN ('new_order', 'accepted', 'preparing', 'ready_for_pickup', 'collected', 'cancelled')
+              ),
+              preferred_language TEXT NOT NULL DEFAULT 'en' CHECK (preferred_language IN ('en', 'ta', 'hi')),
+              whatsapp_consent INTEGER NOT NULL DEFAULT 1,
+              future_meta TEXT NOT NULL DEFAULT '{}',
+              created_at TEXT NOT NULL DEFAULT (datetime('now')),
+              updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+            INSERT INTO customer_orders_new SELECT * FROM customer_orders;
+            DROP TABLE customer_orders;
+            ALTER TABLE customer_orders_new RENAME TO customer_orders;
+          `);
+          for (const idx of existingIndexes) {
+            await tx.exec(`${idx.sql};`);
+          }
+          for (const trg of existingTriggers) {
+            await tx.exec(`${trg.sql};`);
+          }
+        });
+      } finally {
+        await db.exec('PRAGMA foreign_keys = ON;');
+      }
+      const fkIssues = await db.all('PRAGMA foreign_key_check');
+      if (fkIssues.length > 0) {
+        throw new Error(`SQLite foreign_key_check failed after customer_orders migration: ${JSON.stringify(fkIssues)}`);
+      }
+    }
+  }
+
+  await db.exec(`
+    CREATE TABLE IF NOT EXISTS cashfree_payments (
+      id TEXT PRIMARY KEY,
+      order_id TEXT NOT NULL REFERENCES customer_orders(id) ON DELETE CASCADE,
+      order_number TEXT NOT NULL,
+      cf_order_id TEXT,
+      merchant_order_id TEXT NOT NULL UNIQUE,
+      payment_session_id TEXT NOT NULL,
+      amount REAL NOT NULL CHECK (amount > 0),
+      currency TEXT NOT NULL DEFAULT 'INR',
+      status TEXT NOT NULL DEFAULT 'CREATED' CHECK (
+        status IN ('CREATED', 'PENDING', 'PAID', 'FAILED', 'CANCELLED', 'EXPIRED')
+      ),
+      cf_payment_id TEXT,
+      bank_reference TEXT,
+      payment_group TEXT,
+      payment_message TEXT,
+      verified_via TEXT CHECK (verified_via IN ('api', 'webhook', 'both')),
+      raw_order_response TEXT,
+      raw_payment_response TEXT,
+      expires_at TEXT,
+      paid_at TEXT,
+      created_at TEXT NOT NULL DEFAULT ${NOW_DEFAULT},
+      updated_at TEXT NOT NULL DEFAULT ${NOW_DEFAULT}
+    );
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_cashfree_one_paid_per_order
+      ON cashfree_payments(order_id) WHERE status = 'PAID';
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_cashfree_unique_cf_payment_id
+      ON cashfree_payments(cf_payment_id) WHERE status = 'PAID' AND cf_payment_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_cashfree_order ON cashfree_payments(order_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS cashfree_webhook_events (
+      event_key TEXT PRIMARY KEY,
+      event_type TEXT,
+      merchant_order_id TEXT,
+      cf_payment_id TEXT,
+      processed_at TEXT NOT NULL DEFAULT ${NOW_DEFAULT}
+    );
+  `);
+
+  await addColIfMissing(db, 'cashfree_payments', 'expires_at', 'TEXT');
+
+  // 006: Complete WhatsApp Business Notification System
+  await db.exec(`
+    CREATE TABLE IF NOT EXISTS whatsapp_senders (
+      id TEXT PRIMARY KEY,
+      display_name TEXT NOT NULL,
+      phone_number TEXT NOT NULL,
+      phone_number_id TEXT NOT NULL UNIQUE,
+      waba_id TEXT NOT NULL,
+      waba_name TEXT,
+      token_env_key TEXT NOT NULL DEFAULT 'WHATSAPP_ACCESS_TOKEN',
+      api_version TEXT NOT NULL DEFAULT 'v21.0',
+      verification_status TEXT NOT NULL DEFAULT 'pending_meta_verification' CHECK (
+        verification_status IN ('verified', 'pending_meta_verification', 'invalid')
+      ),
+      connection_status TEXT NOT NULL DEFAULT 'not_configured' CHECK (
+        connection_status IN ('connected', 'not_configured', 'configuration_error', 'token_expired', 'sender_unavailable')
+      ),
+      is_enabled INTEGER NOT NULL DEFAULT 1,
+      is_active INTEGER NOT NULL DEFAULT 0,
+      is_default INTEGER NOT NULL DEFAULT 0,
+      last_verified_at TEXT,
+      last_error TEXT,
+      created_at TEXT NOT NULL DEFAULT ${NOW_DEFAULT},
+      updated_at TEXT NOT NULL DEFAULT ${NOW_DEFAULT}
+    );
+
+    CREATE TABLE IF NOT EXISTS whatsapp_notification_settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      default_language TEXT NOT NULL DEFAULT 'en' CHECK (default_language IN ('en', 'ta', 'hi')),
+      fallback_language TEXT NOT NULL DEFAULT 'en' CHECK (fallback_language IN ('en', 'ta', 'hi')),
+      order_created_enabled INTEGER NOT NULL DEFAULT 1,
+      payment_confirmation_enabled INTEGER NOT NULL DEFAULT 1,
+      payment_failed_enabled INTEGER NOT NULL DEFAULT 1,
+      order_processing_enabled INTEGER NOT NULL DEFAULT 1,
+      ready_for_pickup_enabled INTEGER NOT NULL DEFAULT 1,
+      out_for_delivery_enabled INTEGER NOT NULL DEFAULT 1,
+      order_completed_enabled INTEGER NOT NULL DEFAULT 1,
+      cancelled_enabled INTEGER NOT NULL DEFAULT 1,
+      refund_enabled INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT NOT NULL DEFAULT ${NOW_DEFAULT}
+    );
+
+    CREATE TABLE IF NOT EXISTS whatsapp_templates (
+      id TEXT PRIMARY KEY,
+      event_type TEXT NOT NULL,
+      language TEXT NOT NULL CHECK (language IN ('en', 'ta', 'hi')),
+      meta_template_name TEXT NOT NULL,
+      meta_status TEXT NOT NULL DEFAULT 'pending' CHECK (meta_status IN ('approved', 'pending', 'rejected')),
+      body_template TEXT NOT NULL,
+      variables_json TEXT NOT NULL DEFAULT '[]',
+      is_enabled INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT NOT NULL DEFAULT ${NOW_DEFAULT},
+      UNIQUE (event_type, language)
+    );
+
+    CREATE TABLE IF NOT EXISTS whatsapp_webhook_events (
+      event_key TEXT PRIMARY KEY,
+      event_type TEXT,
+      provider_message_id TEXT,
+      status TEXT,
+      processed_at TEXT NOT NULL DEFAULT ${NOW_DEFAULT}
+    );
+
+    CREATE TABLE IF NOT EXISTS whatsapp_audit_logs (
+      id TEXT PRIMARY KEY,
+      admin_id TEXT,
+      admin_email TEXT,
+      action TEXT NOT NULL,
+      target_id TEXT,
+      details TEXT,
+      created_at TEXT NOT NULL DEFAULT ${NOW_DEFAULT}
+    );
+  `);
+
+  const wnCols = [
+    ['whatsapp_notifications', 'sender_id', 'TEXT'],
+    ['whatsapp_notifications', 'sender_phone', 'TEXT'],
+    ['whatsapp_notifications', 'error_code', 'TEXT'],
+    ['whatsapp_notifications', 'is_permanent_error', 'INTEGER NOT NULL DEFAULT 0'],
+    ['whatsapp_notifications', 'next_retry_at', 'TEXT'],
+    ['whatsapp_notifications', 'max_attempts', 'INTEGER NOT NULL DEFAULT 4'],
+    ['whatsapp_notifications', 'sent_at', 'TEXT'],
+    ['whatsapp_notifications', 'delivered_at', 'TEXT'],
+    ['whatsapp_notifications', 'read_at', 'TEXT'],
+  ];
+  for (const [table, col, def] of wnCols) {
+    await addColIfMissing(db, table, col, def);
+  }
+
+  // Expand whatsapp_notifications event_type & status CHECK constraints safely
+  if (db.isPostgres) {
+    const evChk = await db.get(
+      `SELECT c.conname, pg_get_constraintdef(c.oid) AS def
+       FROM pg_constraint c
+       JOIN pg_class t ON t.oid = c.conrelid
+       JOIN pg_namespace n ON n.oid = t.relnamespace
+       WHERE n.nspname = 'public' AND t.relname = 'whatsapp_notifications'
+         AND c.contype = 'c' AND pg_get_constraintdef(c.oid) LIKE '%event_type%'`
+    );
+    if (evChk && !evChk.def.includes('payment_confirmation')) {
+      const safeName = String(evChk.conname).replace(/"/g, '');
+      await db.exec(`ALTER TABLE whatsapp_notifications DROP CONSTRAINT "${safeName}"`);
+      await db.exec(
+        `ALTER TABLE whatsapp_notifications ADD CONSTRAINT whatsapp_notifications_event_type_check CHECK (event_type IN ('order_created','accepted','preparing','ready_for_pickup','out_for_delivery','order_completed','cancelled','pickup_reminder','back_in_stock','special_offer','payment_confirmation','payment_failed','refund'))`
+      );
+    }
+    const stChk = await db.get(
+      `SELECT c.conname, pg_get_constraintdef(c.oid) AS def
+       FROM pg_constraint c
+       JOIN pg_class t ON t.oid = c.conrelid
+       JOIN pg_namespace n ON n.oid = t.relnamespace
+       WHERE n.nspname = 'public' AND t.relname = 'whatsapp_notifications'
+         AND c.contype = 'c' AND pg_get_constraintdef(c.oid) LIKE '%status%'`
+    );
+    if (stChk && !stChk.def.includes('processing')) {
+      const safeName = String(stChk.conname).replace(/"/g, '');
+      await db.exec(`ALTER TABLE whatsapp_notifications DROP CONSTRAINT "${safeName}"`);
+      await db.exec(
+        `ALTER TABLE whatsapp_notifications ADD CONSTRAINT whatsapp_notifications_status_check CHECK (status IN ('pending','processing','sent','delivered','read','failed'))`
+      );
+    }
+  } else {
+    const wnMaster = await db.get("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'whatsapp_notifications'");
+    if (wnMaster?.sql && (!wnMaster.sql.includes("'payment_confirmation'") || !wnMaster.sql.includes("'processing'"))) {
+      const existingIndexes = await db.all(
+        "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'whatsapp_notifications' AND sql IS NOT NULL"
+      );
+      await db.exec('PRAGMA foreign_keys = OFF;');
+      try {
+        await db.transaction(async (tx) => {
+          await tx.exec(`
+            CREATE TABLE whatsapp_notifications_v2 (
+              id TEXT PRIMARY KEY,
+              order_id TEXT REFERENCES customer_orders(id) ON DELETE CASCADE,
+              event_type TEXT NOT NULL CHECK (
+                event_type IN (
+                  'order_created','accepted','preparing','ready_for_pickup',
+                  'out_for_delivery','order_completed','cancelled','pickup_reminder',
+                  'back_in_stock','special_offer','payment_confirmation','payment_failed','refund'
+                )
+              ),
+              language TEXT NOT NULL DEFAULT 'en' CHECK (language IN ('en', 'ta', 'hi')),
+              recipient_mobile TEXT NOT NULL,
+              template_name TEXT NOT NULL,
+              message_preview TEXT NOT NULL,
+              status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'processing', 'sent', 'delivered', 'read', 'failed')),
+              provider_message_id TEXT,
+              error_message TEXT,
+              attempts INTEGER NOT NULL DEFAULT 0,
+              created_at TEXT NOT NULL DEFAULT (datetime('now')),
+              updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+              sender_id TEXT,
+              sender_phone TEXT,
+              error_code TEXT,
+              is_permanent_error INTEGER NOT NULL DEFAULT 0,
+              next_retry_at TEXT,
+              max_attempts INTEGER NOT NULL DEFAULT 4,
+              sent_at TEXT,
+              delivered_at TEXT,
+              read_at TEXT
+            );
+            INSERT INTO whatsapp_notifications_v2 (
+              id, order_id, event_type, language, recipient_mobile, template_name,
+              message_preview, status, provider_message_id, error_message, attempts,
+              created_at, updated_at, sender_id, sender_phone, error_code,
+              is_permanent_error, next_retry_at, max_attempts, sent_at, delivered_at, read_at
+            )
+            SELECT
+              id, order_id, event_type, language, recipient_mobile, template_name,
+              message_preview, status, provider_message_id, error_message, attempts,
+              created_at, updated_at, sender_id, sender_phone, error_code,
+              is_permanent_error, next_retry_at, max_attempts, sent_at, delivered_at, read_at
+            FROM whatsapp_notifications;
+            DROP TABLE whatsapp_notifications;
+            ALTER TABLE whatsapp_notifications_v2 RENAME TO whatsapp_notifications;
+          `);
+          for (const idx of existingIndexes) {
+            await tx.exec(`${idx.sql};`);
+          }
+        });
+      } finally {
+        await db.exec('PRAGMA foreign_keys = ON;');
+      }
+      const fkIssues = await db.all('PRAGMA foreign_key_check');
+      if (fkIssues.length > 0) {
+        throw new Error(`SQLite foreign_key_check failed after whatsapp_notifications migration: ${JSON.stringify(fkIssues)}`);
+      }
+    }
+  }
+
+  await db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_wn_queue ON whatsapp_notifications(status, next_retry_at, created_at);
+    CREATE INDEX IF NOT EXISTS idx_wn_provider_msg ON whatsapp_notifications(provider_message_id);
+    CREATE INDEX IF NOT EXISTS idx_wn_order_event ON whatsapp_notifications(order_id, event_type);
+  `);
+
+  await db.run('INSERT INTO whatsapp_notification_settings (id) VALUES (1) ON CONFLICT DO NOTHING');
+
+  const defaultTemplates = [
+    [
+      'order_created',
+      'en',
+      'poonthalir_order_confirmation_en',
+      'Hello {{customer_name}},\n\nThank you for shopping with POONTHALIR!\nYour order {{order_number}} has been successfully received.\nOrder Amount: ₹{{amount}}\nPayment Status: {{payment_status}}\nPickup: {{pickup_time}}\n\nWe will notify you when your order is ready.',
+      ['customer_name', 'order_number', 'amount', 'payment_status', 'pickup_time'],
+    ],
+    [
+      'order_created',
+      'ta',
+      'poonthalir_order_confirmation_ta',
+      'வணக்கம் {{customer_name}},\n\nPOONTHALIR SUPERMART-இல் ஆர்டர் செய்தமைக்கு நன்றி!\nஉங்கள் ஆர்டர் {{order_number}} வெற்றிகரமாக பெறப்பட்டது.\nதொகை: ₹{{amount}}\nகட்டண நிலை: {{payment_status}}\nநேரம்: {{pickup_time}}',
+      ['customer_name', 'order_number', 'amount', 'payment_status', 'pickup_time'],
+    ],
+    [
+      'order_created',
+      'hi',
+      'poonthalir_order_confirmation_hi',
+      'नमस्ते {{customer_name}},\n\nPOONTHALIR से खरीदारी के लिए धन्यवाद!\nआपका ऑर्डर {{order_number}} सफलतापूर्वक प्राप्त हो गया है।\nराशि: ₹{{amount}}\nभुगतान स्थिति: {{payment_status}}\nसमय: {{pickup_time}}',
+      ['customer_name', 'order_number', 'amount', 'payment_status', 'pickup_time'],
+    ],
+    [
+      'payment_confirmation',
+      'en',
+      'poonthalir_payment_success_en',
+      'Hello {{customer_name}},\n\nPayment received for POONTHALIR order {{order_number}}.\nAmount Paid: ₹{{amount}}\nPayment Status: {{payment_status}}\n\nThank you for shopping with POONTHALIR!',
+      ['customer_name', 'order_number', 'amount', 'payment_status'],
+    ],
+    [
+      'payment_confirmation',
+      'ta',
+      'poonthalir_payment_success_ta',
+      'வணக்கம் {{customer_name}},\n\nPOONTHALIR ஆர்டர் {{order_number}}-க்கான கட்டணம் பெறப்பட்டது.\nசெலுத்திய தொகை: ₹{{amount}}\nகட்டண நிலை: {{payment_status}}',
+      ['customer_name', 'order_number', 'amount', 'payment_status'],
+    ],
+    [
+      'payment_confirmation',
+      'hi',
+      'poonthalir_payment_success_hi',
+      'नमस्ते {{customer_name}},\n\nPOONTHALIR ऑर्डर {{order_number}} के लिए भुगतान प्राप्त हो गया है।\nभुगतान राशि: ₹{{amount}}\nभुगतान स्थिति: {{payment_status}}',
+      ['customer_name', 'order_number', 'amount', 'payment_status'],
+    ],
+    [
+      'payment_failed',
+      'en',
+      'poonthalir_payment_failed_en',
+      'Hello {{customer_name}},\n\nPayment for POONTHALIR order {{order_number}} (₹{{amount}}) could not be completed.\nPlease retry your Cashfree payment from Order Tracking.',
+      ['customer_name', 'order_number', 'amount'],
+    ],
+    [
+      'payment_failed',
+      'ta',
+      'poonthalir_payment_failed_ta',
+      'வணக்கம் {{customer_name}},\n\nPOONTHALIR ஆர்டர் {{order_number}} (₹{{amount}}) கட்டணம் முழுமையடையவில்லை.\nமீண்டும் முயற்சிக்கவும்.',
+      ['customer_name', 'order_number', 'amount'],
+    ],
+    [
+      'payment_failed',
+      'hi',
+      'poonthalir_payment_failed_hi',
+      'नमस्ते {{customer_name}},\n\nPOONTHALIR ऑर्डर {{order_number}} (₹{{amount}}) का भुगतान पूरा नहीं हो सका।\nकृपया पुनः प्रयास करें।',
+      ['customer_name', 'order_number', 'amount'],
+    ],
+    [
+      'preparing',
+      'en',
+      'poonthalir_order_processing_en',
+      'Hello {{customer_name}},\n\nYour POONTHALIR order {{order_number}} is now being packed and prepared.',
+      ['customer_name', 'order_number'],
+    ],
+    [
+      'preparing',
+      'ta',
+      'poonthalir_order_processing_ta',
+      'வணக்கம் {{customer_name}},\n\nஉங்கள் POONTHALIR ஆர்டர் {{order_number}} இப்போது தயார் செய்யப்படுகிறது.',
+      ['customer_name', 'order_number'],
+    ],
+    [
+      'preparing',
+      'hi',
+      'poonthalir_order_processing_hi',
+      'नमस्ते {{customer_name}},\n\nआपका POONTHALIR ऑर्डर {{order_number}} अभी पैक और तैयार किया जा रहा है।',
+      ['customer_name', 'order_number'],
+    ],
+    [
+      'ready_for_pickup',
+      'en',
+      'poonthalir_pickup_ready_en',
+      'Hello {{customer_name}},\n\nYour POONTHALIR order {{order_number}} is ready for pickup.\nPickup Time: {{pickup_time}}\nPlease visit our store. Thank you!',
+      ['customer_name', 'order_number', 'pickup_time'],
+    ],
+    [
+      'ready_for_pickup',
+      'ta',
+      'poonthalir_pickup_ready_ta',
+      'வணக்கம் {{customer_name}},\n\nஉங்கள் POONTHALIR ஆர்டர் {{order_number}} கடையில் பெறத் தயாராக உள்ளது.\nநேரம்: {{pickup_time}}\nநன்றி!',
+      ['customer_name', 'order_number', 'pickup_time'],
+    ],
+    [
+      'ready_for_pickup',
+      'hi',
+      'poonthalir_pickup_ready_hi',
+      'नमस्ते {{customer_name}},\n\nआपका POONTHALIR ऑर्डर {{order_number}} पिकअप के लिए तैयार है।\nसमय: {{pickup_time}}\nकृपया स्टोर पर आएं। धन्यवाद!',
+      ['customer_name', 'order_number', 'pickup_time'],
+    ],
+    [
+      'out_for_delivery',
+      'en',
+      'poonthalir_delivery_en',
+      'Hello {{customer_name}},\n\nYour POONTHALIR order {{order_number}} is out for delivery.\nThank you for shopping with us!',
+      ['customer_name', 'order_number'],
+    ],
+    [
+      'out_for_delivery',
+      'ta',
+      'poonthalir_delivery_ta',
+      'வணக்கம் {{customer_name}},\n\nஉங்கள் POONTHALIR ஆர்டர் {{order_number}} டெலிவரிக்கு புறப்பட்டுள்ளது.\nநன்றி!',
+      ['customer_name', 'order_number'],
+    ],
+    [
+      'out_for_delivery',
+      'hi',
+      'poonthalir_delivery_hi',
+      'नमस्ते {{customer_name}},\n\nआपका POONTHALIR ऑर्डर {{order_number}} डिलीवरी के लिए निकल चुका है।\nधन्यवाद!',
+      ['customer_name', 'order_number'],
+    ],
+    [
+      'order_completed',
+      'en',
+      'poonthalir_order_completed_en',
+      'Hello {{customer_name}},\n\nYour POONTHALIR order {{order_number}} has been completed. Thank you for shopping with POONTHALIR!',
+      ['customer_name', 'order_number'],
+    ],
+    [
+      'order_completed',
+      'ta',
+      'poonthalir_order_completed_ta',
+      'வணக்கம் {{customer_name}},\n\nஉங்கள் POONTHALIR ஆர்டர் {{order_number}} நிறைவடைந்தது. மீண்டும் வருக!',
+      ['customer_name', 'order_number'],
+    ],
+    [
+      'order_completed',
+      'hi',
+      'poonthalir_order_completed_hi',
+      'नमस्ते {{customer_name}},\n\nआपका POONTHALIR ऑर्डर {{order_number}} पूरा हो गया है। POONTHALIR से खरीदारी के लिए धन्यवाद!',
+      ['customer_name', 'order_number'],
+    ],
+    [
+      'cancelled',
+      'en',
+      'poonthalir_order_cancelled_en',
+      'Hello {{customer_name}},\n\nYour POONTHALIR order {{order_number}} has been cancelled. If you paid online, refund details will follow.',
+      ['customer_name', 'order_number'],
+    ],
+    [
+      'cancelled',
+      'ta',
+      'poonthalir_order_cancelled_ta',
+      'வணக்கம் {{customer_name}},\n\nஉங்கள் POONTHALIR ஆர்டர் {{order_number}} ரத்து செய்யப்பட்டது.',
+      ['customer_name', 'order_number'],
+    ],
+    [
+      'cancelled',
+      'hi',
+      'poonthalir_order_cancelled_hi',
+      'नमस्ते {{customer_name}},\n\nआपका POONTHALIR ऑर्डर {{order_number}} रद्द कर दिया गया है।',
+      ['customer_name', 'order_number'],
+    ],
+    [
+      'refund',
+      'en',
+      'poonthalir_refund_en',
+      'Hello {{customer_name}},\n\nA refund of ₹{{amount}} for POONTHALIR order {{order_number}} has been recorded.',
+      ['customer_name', 'order_number', 'amount'],
+    ],
+    [
+      'refund',
+      'ta',
+      'poonthalir_refund_ta',
+      'வணக்கம் {{customer_name}},\n\nPOONTHALIR ஆர்டர் {{order_number}}-க்கான ₹{{amount}} தொகை திருப்பி அளிக்கப்பட்டது.',
+      ['customer_name', 'order_number', 'amount'],
+    ],
+    [
+      'refund',
+      'hi',
+      'poonthalir_refund_hi',
+      'नमस्ते {{customer_name}},\n\nPOONTHALIR ऑर्डर {{order_number}} के लिए ₹{{amount}} का रिफंड दर्ज किया गया है।',
+      ['customer_name', 'order_number', 'amount'],
+    ],
+  ];
+
+  for (const [ev, lang, metaName, bodyTpl, vars] of defaultTemplates) {
+    await db.run(
+      `INSERT INTO whatsapp_templates (id, event_type, language, meta_template_name, meta_status, body_template, variables_json, is_enabled)
+       VALUES (?, ?, ?, ?, 'pending', ?, ?, 1) ON CONFLICT DO NOTHING`,
+      `tpl_${ev}_${lang}`,
+      ev,
+      lang,
+      metaName,
+      bodyTpl,
+      JSON.stringify(vars)
+    );
+  }
+
   await db.run('INSERT INTO schema_migrations (id) VALUES (?) ON CONFLICT DO NOTHING', '001_initial_schema');
   await db.run('INSERT INTO schema_migrations (id) VALUES (?) ON CONFLICT DO NOTHING', '002_better_auth_tables');
+  await db.run('INSERT INTO schema_migrations (id) VALUES (?) ON CONFLICT DO NOTHING', '003_upi_qr_payments');
+  await db.run('INSERT INTO schema_migrations (id) VALUES (?) ON CONFLICT DO NOTHING', '004_cashfree_sandbox_payments');
+  await db.run('INSERT INTO schema_migrations (id) VALUES (?) ON CONFLICT DO NOTHING', '005_cashfree_payment_status');
+  await db.run('INSERT INTO schema_migrations (id) VALUES (?) ON CONFLICT DO NOTHING', '006_whatsapp_business_system');
 }
 
 export async function seedInitialData(db, { getIstNow, addDaysToIso, hashPassword }) {

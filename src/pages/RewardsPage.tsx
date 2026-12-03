@@ -349,6 +349,25 @@ export function RewardsPage() {
                         .map((i) => `${i.product_name} (${i.variant_name || i.unit_label}) × ${i.quantity}`)
                         .join(' • ')}
                     </div>
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#BDBDBD]">
+                      <span>
+                        {t(`tracking.paymentStatuses.${order.payment_status}`)}
+                        {order.latest_cashfree_payment_group ? ` (${order.latest_cashfree_payment_group.toUpperCase()})` : ''}
+                      </span>
+                      {order.latest_cashfree_payment_id && (
+                        <span className="font-mono text-[#E5E5E5]">
+                          {t('cashfree.paymentIdLabel', 'Txn ID')}: {order.latest_cashfree_payment_id}
+                        </span>
+                      )}
+                      {order.payment_method === 'cashfree_upi' && order.payment_status === 'pending_payment' && (
+                        <Link
+                          to={`/pay/cashfree/return?order_number=${encodeURIComponent(order.order_number)}`}
+                          className="font-bold text-[#F5D76E] hover:underline"
+                        >
+                          {t('cashfree.retryBtn')} →
+                        </Link>
+                      )}
+                    </div>
                     <div className="flex flex-wrap gap-2 pt-1">
                       <button
                         type="button"

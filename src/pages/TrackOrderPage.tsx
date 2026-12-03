@@ -230,7 +230,57 @@ export function TrackOrderPage() {
               </div>
               <div className="rounded-xl bg-[#0B0B0B] border border-[#D4AF37]/20 p-4 space-y-1.5 text-sm">
                 <p className="text-xs font-bold uppercase tracking-wider text-[#D4AF37]">{t('tracking.paymentCounter')}</p>
-                <p className="flex items-center gap-2 text-white"><Wallet className="h-4 w-4 text-[#D4AF37]" />{t('tracking.payAtStore', { amount: formatCurrency(order.total_amount) })}</p>
+                {(() => {
+                  const amount = formatCurrency(order.total_amount);
+                  let label: string;
+                  let toneClass = 'text-white';
+                  if (order.payment_status === 'paid_cashfree') {
+                    label = t('tracking.paymentSummary.paidCashfree', { amount });
+                    toneClass = 'text-emerald-300';
+                  } else if (order.payment_status === 'paid_upi') {
+                    label = t('tracking.paymentSummary.paidUpi', { amount });
+                    toneClass = 'text-emerald-300';
+                  } else if (order.payment_status === 'paid_at_store') {
+                    label = t('tracking.paymentSummary.paidAtStore', { amount });
+                    toneClass = 'text-emerald-300';
+                  } else if (order.payment_status === 'refunded') {
+                    label = t('tracking.paymentSummary.refunded', { amount });
+                    toneClass = 'text-amber-300';
+                  } else if (order.payment_method === 'cashfree_upi') {
+                    const cfStatus = order.latest_cashfree_status;
+                    if (cfStatus === 'FAILED' || cfStatus === 'CANCELLED' || cfStatus === 'EXPIRED') {
+                      label = t('tracking.paymentSummary.cashfreeFailed', { amount });
+                      toneClass = 'text-red-300';
+                    } else {
+                      label = t('tracking.paymentSummary.cashfreePending', { amount });
+                      toneClass = 'text-amber-300';
+                    }
+                  } else {
+                    label = t('tracking.payAtStore', { amount });
+                  }
+                  return (
+                    <>
+                      <p className={`flex items-center gap-2 font-medium ${toneClass}`}>
+                        <Wallet className="h-4 w-4 text-[#D4AF37]" />
+                        {label}
+                      </p>
+                      {order.latest_cashfree_payment_id && (
+                        <p className="text-xs text-[#BDBDBD] font-mono">
+                          {t('cashfree.paymentIdLabel', 'Transaction ID')}: {order.latest_cashfree_payment_id}
+                          {order.latest_cashfree_payment_group ? ` (${order.latest_cashfree_payment_group.toUpperCase()})` : ''}
+                        </p>
+                      )}
+                      {order.payment_method === 'cashfree_upi' && order.payment_status === 'pending_payment' && (
+                        <Link
+                          to={`/pay/cashfree/return?order_number=${encodeURIComponent(order.order_number)}`}
+                          className="inline-block text-xs font-bold text-[#F5D76E] hover:underline"
+                        >
+                          {t('cashfree.retryBtn')} →
+                        </Link>
+                      )}
+                    </>
+                  );
+                })()}
                 <p className="flex items-start gap-2 text-xs text-[#BDBDBD]"><MapPin className="h-3.5 w-3.5 text-[#D4AF37] shrink-0 mt-0.5" />{settings.address}</p>
               </div>
             </div>

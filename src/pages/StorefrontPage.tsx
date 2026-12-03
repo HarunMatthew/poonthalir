@@ -440,7 +440,7 @@ export function StorefrontPage() {
                 </h2>
               </div>
               <Link to="/products" className="text-xs font-bold uppercase tracking-wider text-[#F5D76E] hover:underline shrink-0">
-                {t('sections.viewAll')}
+                {t('sections.viewAll', { count: availableProducts.length })}
               </Link>
             </div>
             <div className="flex gap-2.5 overflow-x-auto pb-2 no-scrollbar">
@@ -451,7 +451,7 @@ export function StorefrontPage() {
                   className="shrink-0 rounded-xl bg-[#151515] border border-[#D4AF37]/25 px-4 py-2.5 hover:border-[#F5D76E] transition-colors"
                 >
                   <p className="text-xs sm:text-sm font-bold text-white whitespace-nowrap">{brand}</p>
-                  <p className="text-[10px] text-[#BDBDBD]">{t('sections.itemsCount', { count })}</p>
+                  <p className="text-[10px] text-[#BDBDBD]">{t('catalog.itemsCount', { count })}</p>
                 </Link>
               ))}
             </div>
@@ -474,7 +474,7 @@ export function StorefrontPage() {
                 to={`/products?category=${encodeURIComponent(aisle.slugs[0])}`}
                 className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#F5D76E] hover:underline shrink-0"
               >
-                {t('sections.viewAll')}
+                {t('sections.viewAll', { count: aisle.items.length })}
                 <ArrowRight className="h-3.5 w-3.5" />
               </Link>
             </div>

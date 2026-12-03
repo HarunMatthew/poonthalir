@@ -5,11 +5,13 @@ import {
   Boxes,
   CalendarClock,
   ClipboardList,
+  CreditCard,
   Database,
   FolderKanban,
   LayoutDashboard,
   LogOut,
   Menu,
+  MessageSquare,
   Package,
   RefreshCw,
   Settings,
@@ -25,6 +27,7 @@ import { BrandMark } from '../components/BrandMark';
 import { AdminLogin } from '../components/admin/AdminLogin';
 import { AdminOverview } from '../components/admin/AdminOverview';
 import { AdminOrders } from '../components/admin/AdminOrders';
+import { AdminPayments } from '../components/admin/AdminPayments';
 import { AdminProducts } from '../components/admin/AdminProducts';
 import { AdminInventory } from '../components/admin/AdminInventory';
 import { AdminPromotions } from '../components/admin/AdminPromotions';
@@ -34,10 +37,12 @@ import { AdminCampaigns } from '../components/admin/AdminCampaigns';
 import { AdminCategories } from '../components/admin/AdminCategories';
 import { AdminReports } from '../components/admin/AdminReports';
 import { AdminSettings } from '../components/admin/AdminSettings';
+import { AdminWhatsApp } from '../components/admin/AdminWhatsApp';
 
 type AdminTab =
   | 'overview'
   | 'orders'
+  | 'payments'
   | 'products'
   | 'inventory'
   | 'promotions'
@@ -46,11 +51,13 @@ type AdminTab =
   | 'reports'
   | 'campaigns'
   | 'categories'
+  | 'whatsapp'
   | 'settings';
 
 const NAV_ITEMS: { key: AdminTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { key: 'overview', label: 'Overview', icon: LayoutDashboard },
   { key: 'orders', label: 'Pickup Orders', icon: ClipboardList },
+  { key: 'payments', label: 'Payments', icon: CreditCard },
   { key: 'products', label: 'Products & Variants', icon: Package },
   { key: 'inventory', label: 'Inventory & Purchases', icon: Boxes },
   { key: 'promotions', label: 'Promotions & Coupons', icon: Tag },
@@ -59,13 +66,18 @@ const NAV_ITEMS: { key: AdminTab; label: string; icon: React.ComponentType<{ cla
   { key: 'reports', label: 'Analytics & CSV', icon: BarChart3 },
   { key: 'campaigns', label: 'Monthly Campaigns', icon: Sparkles },
   { key: 'categories', label: 'Categories', icon: FolderKanban },
+  { key: 'whatsapp', label: 'WhatsApp Business', icon: MessageSquare },
   { key: 'settings', label: 'Website, Loyalty & WA', icon: Settings },
 ];
 
-export function AdminPage() {
+export function AdminPage({ initialTab = 'overview' }: { initialTab?: AdminTab }) {
   const { admin, loading: authLoading, logout } = useAuth();
   const { showToast } = useToast();
-  const [activeTab, setActiveTab] = useState<AdminTab>('overview');
+  const [activeTab, setActiveTab] = useState<AdminTab>(initialTab);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [data, setData] = useState<AdminDashboardPayload | null>(null);
   const [loading, setLoading] = useState(false);
@@ -261,7 +273,20 @@ export function AdminPage() {
                   pickupSlots={data.pickupSlots}
                   settings={data.settings}
                   whatsappConfigured={data.whatsappConfigured}
+                  upiAttempts={data.upiAttempts}
+                  cashfreePayments={data.cashfreePayments}
                   onRefresh={loadDashboard}
+                />
+              )}
+              {activeTab === 'payments' && (
+                <AdminPayments
+                  cashfreePayments={data.cashfreePayments || []}
+                  orders={data.orders}
+                  upiAttempts={data.upiAttempts || []}
+                  cashfreeConfigured={Boolean(data.cashfreeConfigured)}
+                  cashfreeMode={data.cashfreeMode || 'sandbox'}
+                  onRefresh={loadDashboard}
+                  onNavigateOrders={() => setActiveTab('orders')}
                 />
               )}
               {activeTab === 'products' && (
@@ -310,8 +335,15 @@ export function AdminPage() {
               )}
               {activeTab === 'campaigns' && <AdminCampaigns campaigns={data.campaigns} onRefresh={loadDashboard} />}
               {activeTab === 'categories' && <AdminCategories categories={data.categories} onRefresh={loadDashboard} />}
+              {activeTab === 'whatsapp' && <AdminWhatsApp currentAdmin={admin} />}
               {activeTab === 'settings' && (
-                <AdminSettings settings={data.settings} whatsappConfigured={data.whatsappConfigured} onRefresh={loadDashboard} />
+                <AdminSettings
+                  settings={data.settings}
+                  whatsappConfigured={data.whatsappConfigured}
+                  cashfreeConfigured={data.cashfreeConfigured}
+                  cashfreeMode={data.cashfreeMode}
+                  onRefresh={loadDashboard}
+                />
               )}
             </>
           ) : null}

@@ -17,20 +17,83 @@ export type OrderStatus =
   | 'collected'
   | 'cancelled';
 
-export type PaymentMethod = 'pay_at_store';
+export type PaymentMethod = 'pay_at_store' | 'cashfree_upi';
 
-export type PaymentStatus = 'pending_payment' | 'paid_at_store' | 'refunded';
+export type CashfreePaymentStatus = 'CREATED' | 'PENDING' | 'PAID' | 'FAILED' | 'CANCELLED' | 'EXPIRED';
+
+export interface CashfreePaymentRecord {
+  id: string;
+  order_id: string;
+  order_number: string;
+  cf_order_id: string | null;
+  merchant_order_id: string;
+  payment_session_id: string;
+  amount: number;
+  currency: string;
+  status: CashfreePaymentStatus;
+  cf_payment_id: string | null;
+  bank_reference: string | null;
+  payment_group: string | null;
+  payment_message: string | null;
+  verified_via: 'api' | 'webhook' | 'both' | null;
+  paid_at: string | null;
+  created_at: string;
+  updated_at?: string;
+}
+
+export type PaymentStatus = 'pending_payment' | 'paid_at_store' | 'paid_upi' | 'paid_cashfree' | 'refunded';
+
+export type UpiAccountType = 'personal' | 'business';
+export type UpiAttemptStatus = 'PAYMENT_PENDING' | 'UTR_SUBMITTED' | 'EXPIRED' | 'CANCELLED' | 'PAID';
+
+export interface UpiPaymentAccount {
+  id: string;
+  upi_id: string;
+  display_name: string;
+  account_type: UpiAccountType;
+  is_active: boolean;
+  created_by_admin: string | null;
+  created_at: string;
+  deactivated_at: string | null;
+}
+
+export interface UpiPaymentAttempt {
+  id: string;
+  order_id: string;
+  order_number: string;
+  receiving_upi_id: string;
+  receiving_display_name: string;
+  account_type: UpiAccountType;
+  amount: number;
+  upi_uri: string;
+  status: UpiAttemptStatus;
+  utr_reference: string | null;
+  utr_submitted_at: string | null;
+  expires_at: string;
+  is_expired?: boolean;
+  verified_amount?: number | null;
+  verified_by_admin_id?: string | null;
+  verified_by_admin_email?: string | null;
+  verified_at?: string | null;
+  created_at: string;
+  updated_at?: string;
+}
 
 export type AppLanguage = 'en' | 'ta' | 'hi';
 
-export type NotificationStatus = 'pending' | 'sent' | 'delivered' | 'failed';
+export type NotificationStatus = 'pending' | 'processing' | 'sent' | 'delivered' | 'read' | 'failed';
 
 export type NotificationEvent =
   | 'order_created'
+  | 'payment_confirmation'
+  | 'payment_failed'
   | 'accepted'
   | 'preparing'
   | 'ready_for_pickup'
+  | 'out_for_delivery'
+  | 'order_completed'
   | 'cancelled'
+  | 'refund'
   | 'pickup_reminder'
   | 'back_in_stock'
   | 'special_offer';
@@ -427,22 +490,110 @@ export interface OrderItemSnapshot {
 export interface WhatsAppNotificationLog {
   id: string;
   order_id: string | null;
+  order_number?: string | null;
+  customer_name?: string | null;
   event_type: NotificationEvent;
   language: AppLanguage;
   recipient_mobile: string;
+  sender_id?: string | null;
+  sender_phone?: string | null;
   template_name: string;
   message_preview: string;
   status: NotificationStatus;
   provider_message_id: string | null;
+  error_code?: string | null;
   error_message: string | null;
+  is_permanent_error?: boolean | number;
+  next_retry_at?: string | null;
   attempts: number;
+  max_attempts?: number;
+  sent_at?: string | null;
+  delivered_at?: string | null;
+  read_at?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface WhatsAppSenderProfile {
+  id: string;
+  display_name: string;
+  phone_number: string;
+  phone_number_id: string;
+  waba_id: string | null;
+  api_version: string;
+  token_env_key: string;
+  token_configured: boolean;
+  is_active: boolean;
+  is_default: boolean;
+  is_enabled: boolean;
+  verification_status: 'pending' | 'verified' | 'invalid';
+  connection_status: 'not_configured' | 'connected' | 'token_expired' | 'sender_unavailable' | 'error';
+  last_verified_at: string | null;
+  last_error: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WhatsAppNotificationSettings {
+  id: number;
+  is_enabled?: boolean | number;
+  default_language: AppLanguage;
+  fallback_language: AppLanguage;
+  order_created_enabled: boolean | number;
+  payment_confirmation_enabled: boolean | number;
+  payment_failed_enabled: boolean | number;
+  order_processing_enabled: boolean | number;
+  ready_for_pickup_enabled: boolean | number;
+  out_for_delivery_enabled: boolean | number;
+  order_completed_enabled: boolean | number;
+  cancelled_enabled: boolean | number;
+  refund_enabled: boolean | number;
+  updated_at?: string;
+}
+
+export interface WhatsAppTemplateRecord {
+  id: string;
+  event_type: NotificationEvent;
+  language: AppLanguage;
+  meta_template_name: string;
+  body_template: string;
+  meta_status: 'approved' | 'pending' | 'rejected';
+  is_enabled: boolean | number;
+  updated_at: string;
+}
+
+export interface WhatsAppAuditLogEntry {
+  id: string;
+  admin_id: string | null;
+  admin_email: string | null;
+  action: string;
+  target_id: string | null;
+  details: string | null;
+  created_at: string;
+}
+
+export interface WhatsAppAdminOverview {
+  settings: WhatsAppNotificationSettings | null;
+  senders: WhatsAppSenderProfile[];
+  active_sender: WhatsAppSenderProfile | null;
+  templates: WhatsAppTemplateRecord[];
+  notifications: WhatsAppNotificationLog[];
+  audit_logs: WhatsAppAuditLogEntry[];
+  env_status: {
+    has_access_token: boolean;
+    has_phone_number_id: boolean;
+    has_waba_id: boolean;
+    has_webhook_verify_token: boolean;
+    has_app_secret: boolean;
+    api_version: string;
+    webhook_path: string;
+  };
 }
 
 export interface CustomerOrder {
   id: string;
   order_number: string;
+  customer_user_id?: string | null;
   customer_name: string;
   customer_mobile: string;
   order_notes: string | null;
@@ -465,6 +616,10 @@ export interface CustomerOrder {
   admin_notes?: string | null;
   payment_method: PaymentMethod;
   payment_status: PaymentStatus;
+  latest_cashfree_status?: CashfreePaymentStatus | null;
+  latest_cashfree_payment_id?: string | null;
+  latest_cashfree_order_id?: string | null;
+  latest_cashfree_payment_group?: string | null;
   order_status: OrderStatus;
   preferred_language?: AppLanguage;
   whatsapp_consent?: boolean;
@@ -507,6 +662,7 @@ export interface CreateOrderRequest {
   referral_code?: string;
   birthday_mmdd?: string;
   idempotency_key: string;
+  payment_method?: PaymentMethod;
   items: { product_id: string; variant_id?: string | null; quantity: number }[];
 }
 
@@ -521,7 +677,9 @@ export interface CreateOrderResponse {
   total_amount: number;
   pickup_date: string;
   pickup_slot_label: string;
+  payment_method?: PaymentMethod;
   customer_token?: string;
+  payment_token?: string;
   whatsapp_notification?: {
     status: NotificationStatus | 'skipped';
     error_message?: string | null;
@@ -555,6 +713,8 @@ export interface StorefrontPayload {
   products: Product[];
   promotions: Promotion[];
   holidays: StoreHoliday[];
+  cashfree_enabled?: boolean;
+  cashfree_mode?: 'sandbox' | 'production';
   mode: BackendMode;
 }
 
@@ -577,6 +737,11 @@ export interface AdminDashboardPayload {
   feedback: CustomerFeedback[];
   stockAlerts: StockAlert[];
   broadcastNotifications: WhatsAppNotificationLog[];
+  upiAccounts?: UpiPaymentAccount[];
+  upiAttempts?: UpiPaymentAttempt[];
+  cashfreePayments?: CashfreePaymentRecord[];
+  cashfreeConfigured?: boolean;
+  cashfreeMode?: 'sandbox' | 'production';
   whatsappConfigured?: boolean;
   mode: BackendMode;
 }

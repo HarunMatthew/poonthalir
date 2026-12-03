@@ -119,3 +119,164 @@
     display: none !important;
   }
 }
+
+/* Cinematic Intro Screen Animations */
+@keyframes introParticleFloat {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0) scale(0.6);
+  }
+  25% {
+    opacity: var(--p-opacity, 0.7);
+  }
+  75% {
+    opacity: var(--p-opacity, 0.65);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--p-drift, 8px), -42px, 0) scale(1.1);
+  }
+}
+
+@keyframes introLightSweep {
+  0% {
+    opacity: 0;
+    transform: translate3d(-120%, 0, 0) skewX(-22deg);
+  }
+  20% {
+    opacity: 0.9;
+  }
+  80% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(220%, 0, 0) skewX(-22deg);
+  }
+}
+
+@keyframes introAuraBloom {
+  0% {
+    opacity: 0;
+    transform: scale(0.75);
+  }
+  45% {
+    opacity: 0.85;
+    transform: scale(1.02);
+  }
+  100% {
+    opacity: 0.6;
+    transform: scale(1.08);
+  }
+}
+
+@keyframes introCrestReveal {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.88);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes introBrandReveal {
+  0% {
+    opacity: 0;
+    letter-spacing: 0.42em;
+    transform: translate3d(0, 14px, 0) scale(0.96);
+    filter: blur(6px);
+  }
+  100% {
+    opacity: 1;
+    letter-spacing: 0.2em;
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: blur(0);
+  }
+}
+
+@keyframes introRuleExpand {
+  0% {
+    opacity: 0;
+    transform: scaleX(0);
+  }
+  100% {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+}
+
+@keyframes introTaglineFade {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes introBotanicalReveal {
+  0% {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.intro-particle {
+  animation: introParticleFloat var(--p-duration, 3.2s) ease-out var(--p-delay, 0.2s) forwards;
+  will-change: transform, opacity;
+}
+
+.intro-light-sweep {
+  animation: introLightSweep 1.25s cubic-bezier(0.22, 1, 0.36, 1) 0.72s forwards;
+  will-change: transform, opacity;
+}
+
+.intro-aura-bloom {
+  animation: introAuraBloom 2.4s ease-out 0.45s forwards;
+}
+
+.intro-crest-reveal {
+  animation: introCrestReveal 0.85s cubic-bezier(0.22, 1, 0.36, 1) 0.9s forwards;
+}
+
+.intro-brand-reveal {
+  animation: introBrandReveal 1.1s cubic-bezier(0.16, 1, 0.3, 1) 1.05s forwards;
+}
+
+.intro-rule-expand {
+  animation: introRuleExpand 0.85s cubic-bezier(0.22, 1, 0.36, 1) 1.45s forwards;
+}
+
+.intro-tagline-fade {
+  animation: introTaglineFade 0.85s cubic-bezier(0.22, 1, 0.36, 1) 1.85s forwards;
+}
+
+.intro-botanical-reveal {
+  animation: introBotanicalReveal 1.2s ease-out 0.55s forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .intro-particle,
+  .intro-light-sweep {
+    display: none !important;
+  }
+  .intro-aura-bloom,
+  .intro-crest-reveal,
+  .intro-brand-reveal,
+  .intro-rule-expand,
+  .intro-tagline-fade,
+  .intro-botanical-reveal {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+    filter: none !important;
+  }
+}

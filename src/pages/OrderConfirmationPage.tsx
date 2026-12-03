@@ -16,7 +16,8 @@ import {
 } from 'lucide-react';
 import { CustomerLayout } from '../components/CustomerLayout';
 import { useStorefront } from '../context/StorefrontContext';
-import { formatCurrency, formatDateShort, formatWeightLabel } from '../lib/utils';
+import { formatCurrency, formatDateShort, formatWeightLabel, PAYMENT_STATUS_LABELS } from '../lib/utils';
+import type { PaymentMethod, PaymentStatus } from '../types';
 
 interface ConfirmationSnapshot {
   order_id: string;
@@ -30,6 +31,8 @@ interface ConfirmationSnapshot {
   pickup_slot_label: string;
   customer_name?: string;
   customer_mobile?: string;
+  payment_method?: PaymentMethod;
+  payment_status?: PaymentStatus;
   whatsapp_notification?: {
     status: string;
     error_message?: string | null;
@@ -50,7 +53,15 @@ export function OrderConfirmationPage() {
   const { orderNumber } = useParams<{ orderNumber: string }>();
   const location = useLocation();
   const { settings } = useStorefront();
-  const stateSnapshot = (location.state as { orderSnapshot?: ConfirmationSnapshot } | null)?.orderSnapshot;
+  const locState = location.state as {
+    orderSnapshot?: ConfirmationSnapshot & { payment_method?: PaymentMethod; payment_status?: PaymentStatus };
+    verifiedPaymentStatus?: PaymentStatus;
+    verifiedTotal?: number;
+    verifiedPaymentRef?: string | null;
+    verifiedBankRef?: string | null;
+    verifiedPaymentMethod?: string | null;
+  } | null;
+  const stateSnapshot = locState?.orderSnapshot;
   const snapshot = (() => {
     if (stateSnapshot) return stateSnapshot;
     if (!orderNumber) return undefined;
@@ -118,13 +129,48 @@ export function OrderConfirmationPage() {
 
             <div className="rounded-2xl bg-[#0B0B0B] border border-[#D4AF37]/25 p-4 space-y-2">
               <p className="text-xs font-bold uppercase tracking-wider text-[#D4AF37]">{t('confirmation.paymentInstruction')}</p>
-              <p className="flex items-center gap-2 text-sm font-semibold text-white">
-                <Wallet className="h-4 w-4 text-[#D4AF37]" />
-                {t('confirmation.payAtStoreAmount', {
-                  amount: snapshot ? formatCurrency(snapshot.total_amount) : t('confirmation.atCounter'),
-                })}
-              </p>
-              <p className="text-xs text-[#BDBDBD]">{t('brand.payAtStoreShort')}</p>
+              {(() => {
+                const effectiveStatus = locState?.verifiedPaymentStatus || snapshot?.payment_status;
+                const displayTotal = locState?.verifiedTotal || snapshot?.total_amount;
+                if (effectiveStatus === 'paid_cashfree' || effectiveStatus === 'paid_upi' || effectiveStatus === 'paid_at_store') {
+                  return (
+                    <>
+                      <p className="flex items-center gap-2 text-sm font-semibold text-emerald-300">
+                        <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                        {PAYMENT_STATUS_LABELS[effectiveStatus]}
+                        {displayTotal ? ` (${formatCurrency(displayTotal)})` : ''}
+                      </p>
+                      {locState?.verifiedPaymentMethod && (
+                        <p className="text-xs text-[#E5E5E5]">
+                          {t('cashfree.methodLabel', 'Method')}: <span className="uppercase font-semibold">{locState.verifiedPaymentMethod}</span>
+                        </p>
+                      )}
+                      {locState?.verifiedPaymentRef && (
+                        <p className="text-xs text-[#BDBDBD] font-mono">
+                          {t('cashfree.paymentIdLabel', 'Transaction ID')}: {locState.verifiedPaymentRef}
+                        </p>
+                      )}
+                      {locState?.verifiedBankRef && (
+                        <p className="text-xs text-[#BDBDBD] font-mono">
+                          {t('cashfree.bankRefLabel', 'Bank Ref')}: {locState.verifiedBankRef}
+                        </p>
+                      )}
+                      <p className="text-xs text-[#BDBDBD]">{t('confirmation.paymentVerifiedDesc')}</p>
+                    </>
+                  );
+                }
+                return (
+                  <>
+                    <p className="flex items-center gap-2 text-sm font-semibold text-white">
+                      <Wallet className="h-4 w-4 text-[#D4AF37]" />
+                      {t('confirmation.payAtStoreAmount', {
+                        amount: displayTotal ? formatCurrency(displayTotal) : t('confirmation.atCounter'),
+                      })}
+                    </p>
+                    <p className="text-xs text-[#BDBDBD]">{t('brand.payAtStoreShort')}</p>
+                  </>
+                );
+              })()}
             </div>
           </div>
 

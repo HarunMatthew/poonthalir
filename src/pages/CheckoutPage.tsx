@@ -7,6 +7,7 @@ import {
   Calendar,
   CheckCircle2,
   Clock,
+  CreditCard,
   MapPin,
   MessageCircle,
   ShieldCheck,
@@ -22,10 +23,12 @@ import { useStorefront } from '../context/StorefrontContext';
 import { useCustomerAuth } from '../context/CustomerAuthContext';
 import { useToast } from '../context/ToastContext';
 import {
+  createCashfreeOrder,
   createPickupOrder,
   evaluatePromotionsAndLoyalty,
   fetchPickupSlotAvailability,
 } from '../lib/dataService';
+import { loadCashfreeSdk } from '../lib/cashfreeSdk';
 import {
   cleanMobileDigits,
   formatCurrency,
@@ -35,7 +38,7 @@ import {
   getLocalizedProductName,
   isValidIndianMobile,
 } from '../lib/utils';
-import type { AppLanguage, PickupSlotAvailability, PromotionEvalResponse } from '../types';
+import type { AppLanguage, PaymentMethod, PickupSlotAvailability, PromotionEvalResponse } from '../types';
 
 const COUPON_SESSION_KEY = 'poonthalir_active_coupon';
 
@@ -43,7 +46,7 @@ export function CheckoutPage() {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const { items, subtotal, totalItems, totalSavings, clearCart } = useCart();
-  const { settings, holidays } = useStorefront();
+  const { settings, holidays, cashfreeEnabled, cashfreeMode } = useStorefront();
   const { customer, addresses } = useCustomerAuth();
   const { showToast } = useToast();
 
@@ -96,6 +99,7 @@ export function CheckoutPage() {
   const [referralCode, setReferralCode] = useState('');
   const [birthdayMmdd, setBirthdayMmdd] = useState('');
   const [evalRes, setEvalRes] = useState<PromotionEvalResponse | null>(null);
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('pay_at_store');
 
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -139,26 +143,43 @@ export function CheckoutPage() {
     };
   }, [pickupDate, t]);
 
+  const itemsSignature = useMemo(
+    () => items.map((i) => `${i.product.id}:${i.variant?.id || ''}:${i.quantity}`).join('|'),
+    [items]
+  );
+  const validPromoMobile = isValidIndianMobile(customerMobile) ? cleanMobileDigits(customerMobile) : '';
+  const lastPromoEvalKeyRef = useRef('');
+
   useEffect(() => {
     if (items.length === 0) return;
+    const evalKey = `${itemsSignature}::${appliedCoupon}::${validPromoMobile}::${redeemPoints}`;
+    if (lastPromoEvalKeyRef.current === evalKey) return;
+
     let cancelled = false;
-    const cleanMob = isValidIndianMobile(customerMobile) ? cleanMobileDigits(customerMobile) : undefined;
-    evaluatePromotionsAndLoyalty({
-      items: items.map((i) => ({ product_id: i.product.id, variant_id: i.variant?.id || null, quantity: i.quantity })),
-      coupon_code: appliedCoupon || undefined,
-      customer_mobile: cleanMob,
-      loyalty_points_to_redeem: redeemPoints,
-    })
-      .then((res) => {
-        if (!cancelled) setEvalRes(res);
+    const timer = window.setTimeout(() => {
+      lastPromoEvalKeyRef.current = evalKey;
+      evaluatePromotionsAndLoyalty({
+        items: items.map((i) => ({ product_id: i.product.id, variant_id: i.variant?.id || null, quantity: i.quantity })),
+        coupon_code: appliedCoupon || undefined,
+        customer_mobile: validPromoMobile || undefined,
+        loyalty_points_to_redeem: redeemPoints,
       })
-      .catch(() => {
-        if (!cancelled) setEvalRes(null);
-      });
+        .then((res) => {
+          if (!cancelled) setEvalRes(res);
+        })
+        .catch(() => {
+          if (!cancelled) {
+            lastPromoEvalKeyRef.current = '';
+            setEvalRes(null);
+          }
+        });
+    }, 350);
+
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
-  }, [items, appliedCoupon, customerMobile, redeemPoints]);
+  }, [items, itemsSignature, appliedCoupon, validPromoMobile, redeemPoints]);
 
   if (items.length === 0) {
     return (
@@ -203,6 +224,11 @@ export function CheckoutPage() {
 
     setSubmitting(true);
     try {
+      const resolvedMethod: PaymentMethod =
+        paymentMethod === 'cashfree_upi' && cashfreeEnabled
+          ? 'cashfree_upi'
+          : 'pay_at_store';
+
       const response = await createPickupOrder({
         customer_name: customerName.trim(),
         customer_mobile: cleanMobileDigits(customerMobile),
@@ -215,6 +241,7 @@ export function CheckoutPage() {
         loyalty_points_to_redeem: redeemPoints,
         referral_code: referralCode.trim() || undefined,
         birthday_mmdd: /^\d{2}-\d{2}$/.test(birthdayMmdd.trim()) ? birthdayMmdd.trim() : undefined,
+        payment_method: resolvedMethod,
         idempotency_key: idempotencyKeyRef.current,
         items: items.map((i) => ({
           product_id: i.product.id,
@@ -255,6 +282,25 @@ export function CheckoutPage() {
       }
 
       clearCart();
+      if (resolvedMethod === 'cashfree_upi') {
+        try {
+          const cfSession = await createCashfreeOrder(response.order_number);
+          const cashfree = await loadCashfreeSdk(cfSession.cashfree_mode || cashfreeMode);
+          const checkoutRes = await cashfree.checkout({
+            paymentSessionId: cfSession.payment_session_id,
+            redirectTarget: '_self',
+          });
+          if (checkoutRes?.error) {
+            showToast(checkoutRes.error.message || t('cashfree.checkoutCancelled'), 'info');
+            navigate(`/pay/cashfree/return?order_number=${encodeURIComponent(response.order_number)}`, { replace: true });
+          }
+          return;
+        } catch (cfErr) {
+          showToast(cfErr instanceof Error ? cfErr.message : t('cashfree.launchError'), 'error');
+          navigate(`/pay/cashfree/return?order_number=${encodeURIComponent(response.order_number)}`, { replace: true });
+          return;
+        }
+      }
       showToast(t('toasts.orderConfirmed'), 'success', `#${response.order_number}`);
       navigate(`/order-confirmation/${encodeURIComponent(response.order_number)}`, {
         state: { orderSnapshot: snapshot },
@@ -521,13 +567,50 @@ export function CheckoutPage() {
                 <Wallet className="h-5 w-5 text-[#D4AF37]" />
                 {t('checkout.step4')}
               </h2>
-              <div className="mt-3 rounded-xl bg-[#0B0B0B] border border-[#D4AF37] p-4 flex items-start gap-3">
-                <CheckCircle2 className="h-5 w-5 text-[#F5D76E] shrink-0 mt-0.5" />
-                <div>
-                  <p className="text-sm font-bold text-[#F5D76E]">{t('checkout.payAtStore')}</p>
-                  <p className="mt-0.5 text-xs sm:text-sm text-white">{t('checkout.payAtStoreDesc')}</p>
-                  <p className="mt-1 text-xs text-[#BDBDBD]">{t('checkout.payAtStoreMethods')}</p>
-                </div>
+              <div className="mt-3 space-y-3">
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod('pay_at_store')}
+                  className={`w-full text-left rounded-xl p-4 flex items-start gap-3 border transition ${
+                    paymentMethod === 'pay_at_store' || !cashfreeEnabled
+                      ? 'bg-[#0B0B0B] border-[#D4AF37]'
+                      : 'bg-[#0B0B0B]/60 border-white/15 hover:border-[#D4AF37]/40'
+                  }`}
+                >
+                  <CheckCircle2
+                    className={`h-5 w-5 shrink-0 mt-0.5 ${
+                      paymentMethod === 'pay_at_store' || !cashfreeEnabled ? 'text-[#F5D76E]' : 'text-[#777]'
+                    }`}
+                  />
+                  <div>
+                    <p className="text-sm font-bold text-[#F5D76E]">{t('checkout.payAtStore')}</p>
+                    <p className="mt-0.5 text-xs sm:text-sm text-white">{t('checkout.payAtStoreDesc')}</p>
+                    <p className="mt-1 text-xs text-[#BDBDBD]">{t('checkout.payAtStoreMethods')}</p>
+                  </div>
+                </button>
+
+                {cashfreeEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => setPaymentMethod('cashfree_upi')}
+                    className={`w-full text-left rounded-xl p-4 flex items-start gap-3 border transition ${
+                      paymentMethod === 'cashfree_upi'
+                        ? 'bg-[#0B0B0B] border-[#D4AF37]'
+                        : 'bg-[#0B0B0B]/60 border-white/15 hover:border-[#D4AF37]/40'
+                    }`}
+                  >
+                    <CreditCard
+                      className={`h-5 w-5 shrink-0 mt-0.5 ${
+                        paymentMethod === 'cashfree_upi' ? 'text-[#F5D76E]' : 'text-[#BDBDBD]'
+                      }`}
+                    />
+                    <div>
+                      <p className="text-sm font-bold text-[#F5D76E]">{t('checkout.payViaCashfree')}</p>
+                      <p className="mt-0.5 text-xs sm:text-sm text-white">{t('checkout.payViaCashfreeDesc')}</p>
+                      <p className="mt-1 text-xs text-[#BDBDBD]">{t('checkout.payViaCashfreeMethods')}</p>
+                    </div>
+                  </button>
+                )}
               </div>
             </section>
           </div>
@@ -617,7 +700,11 @@ export function CheckoutPage() {
               className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#D4AF37] px-6 py-4 text-sm font-bold uppercase tracking-wider text-[#0B0B0B] hover:bg-[#F5D76E] disabled:opacity-50"
             >
               <ShieldCheck className="h-4 w-4" />
-              {submitting ? t('checkout.confirming') : t('checkout.confirmOrder')}
+              {submitting
+                ? t('checkout.confirming')
+                : paymentMethod === 'cashfree_upi' && cashfreeEnabled
+                  ? t('checkout.payOnline')
+                  : t('checkout.confirmOrder')}
             </button>
           </aside>
         </form>

@@ -298,11 +298,15 @@
     "payableAtStore": "Payable at Store",
     "pickupLocation": "Pickup Location",
     "confirmOrder": "Confirm Store Pickup Order",
+    "payOnline": "Pay Online",
     "confirming": "Confirming Pickup Slot...",
     "errName": "Please enter your full name (at least 2 characters).",
     "errMobile": "Please enter a valid 10-digit Indian mobile number starting with 6, 7, 8, or 9.",
     "errSlot": "Please choose an available pickup date and time slot.",
-    "errMinOrder": "Minimum order value for store pickup is {{amount}}."
+    "errMinOrder": "Minimum order value for store pickup is {{amount}}.",
+    "payViaCashfree": "Pay Online (Cashfree)",
+    "payViaCashfreeDesc": "Pay securely online using UPI, Google Pay, PhonePe, Paytm, Credit/Debit Cards, or Net Banking.",
+    "payViaCashfreeMethods": "Instant Cashfree hosted checkout with automatic verification."
   },
   "confirmation": {
     "badge": "Store Pickup Confirmed",
@@ -323,7 +327,8 @@
     "printReceiptBtn": "Print / Download Receipt",
     "continueShopping": "Continue Shopping",
     "whatsappStatus": "WhatsApp Notification Status",
-    "loyaltyEarnedBadge": "Earned +{{pts}} Poonthalir Loyalty Points!"
+    "loyaltyEarnedBadge": "Earned +{{pts}} Poonthalir Loyalty Points!",
+    "paymentVerifiedDesc": "Your online payment has been verified. Show your Order ID at the pickup counter."
   },
   "tracking": {
     "subtitle": "Guest Pickup Tracker",
@@ -363,7 +368,17 @@
     "paymentStatuses": {
       "pending_payment": "Pending Payment",
       "paid_at_store": "Paid at Store",
-      "refunded": "Refunded"
+      "refunded": "Refunded",
+      "paid_upi": "Paid via UPI",
+      "paid_cashfree": "Paid via Cashfree"
+    },
+    "paymentSummary": {
+      "paidCashfree": "Paid via Cashfree ({{amount}})",
+      "paidUpi": "Paid via UPI ({{amount}})",
+      "paidAtStore": "Paid at Store ({{amount}})",
+      "refunded": "Refunded ({{amount}})",
+      "cashfreePending": "Cashfree payment pending ({{amount}})",
+      "cashfreeFailed": "Cashfree payment failed ({{amount}})"
     }
   },
   "rewards": {
@@ -514,5 +529,32 @@
     "saveAddressBtn": "Save Address",
     "noAddresses": "No saved addresses yet. Add one for faster checkout.",
     "setDefault": "Set Default"
+  },
+  "cashfree": {
+    "sandboxBadge": "Cashfree Sandbox Mode",
+    "missingOrder": "Order number is missing from the payment return URL.",
+    "verifyError": "Unable to verify Cashfree payment status.",
+    "verifying": "Verifying payment with Cashfree Sandbox…",
+    "paidTitle": "Payment Confirmed!",
+    "paidDesc": "Your Cashfree Sandbox UPI payment has been independently verified.",
+    "paymentIdLabel": "Cashfree Payment ID",
+    "bankRefLabel": "Bank Reference",
+    "failedTitle": "Payment Not Completed",
+    "pendingTitle": "Awaiting Payment Confirmation",
+    "pendingDesc": "We could not confirm a completed payment yet. You can re-check status or retry payment.",
+    "checkoutCancelled": "Cashfree checkout was closed before completion.",
+    "launchError": "Unable to open Cashfree Sandbox checkout.",
+    "retryError": "Failed to create a new Cashfree payment session.",
+    "launching": "Opening Cashfree…",
+    "retryBtn": "Retry Cashfree Payment",
+    "authRequired": "Your browser session token is missing or expired. Verify your 10-digit order mobile number below to check payment status.",
+    "verifyMobileLabel": "Verify Order Mobile Number",
+    "verifyMobileBtn": "Verify",
+    "liveBadge": "Cashfree Online Payment",
+    "orderIdLabel": "Order ID",
+    "amountLabel": "Order Amount",
+    "paymentStatusLabel": "Payment Status",
+    "checkStatusBtn": "Check Verification Status",
+    "viewOrderBtn": "View Order Details"
   }
 }

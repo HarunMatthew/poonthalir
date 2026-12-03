@@ -3,6 +3,8 @@ import { fromNodeHeaders, toNodeHandler } from 'better-auth/node';
 
 export function createBetterAuth(db, { secret, baseURL, allowedOrigins = [] }) {
   const database = db.isPostgres ? db.pool : db.sqlite;
+  const isProd = process.env.NODE_ENV === 'production';
+  const hasSeparateFrontend = Boolean(process.env.FRONTEND_URL || process.env.ALLOWED_ORIGINS);
   const trustedOrigins = [
     ...new Set(
       [
@@ -20,6 +22,15 @@ export function createBetterAuth(db, { secret, baseURL, allowedOrigins = [] }) {
     baseURL,
     secret,
     trustedOrigins,
+    advanced: {
+      useSecureCookies: isProd,
+      defaultCookieAttributes: {
+        httpOnly: true,
+        sameSite: isProd && hasSeparateFrontend ? 'none' : 'lax',
+        secure: isProd,
+        path: '/',
+      },
+    },
     emailAndPassword: {
       enabled: true,
       autoSignIn: true,
@@ -55,6 +66,6 @@ export function createBetterAuth(db, { secret, baseURL, allowedOrigins = [] }) {
     }
   }
 
-  return { auth, handler, getSessionFromReq };
+  return { auth, handler, getSessionFromReq, fromNodeHeaders };
 }
 

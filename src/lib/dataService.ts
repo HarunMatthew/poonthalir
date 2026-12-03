@@ -25,11 +25,16 @@ import type {
   StoreHoliday,
   StoreSettings,
   Supplier,
+  WhatsAppAdminOverview,
   WhatsAppNotificationLog,
+  WhatsAppNotificationSettings,
+  WhatsAppSenderProfile,
+  WhatsAppTemplateRecord,
 } from '../types';
 
 const AUTH_SESSION_KEY = 'poonthalir_local_admin_token';
 const CUSTOMER_SESSION_KEY = 'poonthalir_customer_token';
+const PAYMENT_TOKEN_PREFIX = 'poonthalir_upi_token_';
 const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/+$/, '') || '';
 
 export const DEFAULT_SETTINGS: StoreSettings = {
@@ -224,6 +229,9 @@ export async function fetchPickupSlotAvailability(
 
 export async function createPickupOrder(payload: CreateOrderRequest): Promise<CreateOrderResponse> {
   if (isSupabaseConfigured && supabase) {
+    if (payload.payment_method && payload.payment_method !== 'pay_at_store') {
+      throw new Error('Online UPI and Cashfree payments are unavailable in Supabase mode. Please select Pay at Store.');
+    }
     const { data, error } = await supabase.rpc('create_pickup_order', {
       p_customer_name: payload.customer_name,
       p_customer_mobile: payload.customer_mobile,
@@ -244,7 +252,70 @@ export async function createPickupOrder(payload: CreateOrderRequest): Promise<Cr
   if (res.customer_token) {
     setCustomerToken(res.customer_token);
   }
+  if (res.payment_token && res.order_number) {
+    setPaymentToken(res.order_number, res.payment_token);
+  }
   return res;
+}
+
+export function getPaymentToken(orderNumber: string): string | null {
+  try {
+    return window.sessionStorage.getItem(`${PAYMENT_TOKEN_PREFIX}${orderNumber.toUpperCase()}`);
+  } catch {
+    return null;
+  }
+}
+
+export function setPaymentToken(orderNumber: string, token: string | null) {
+  try {
+    const key = `${PAYMENT_TOKEN_PREFIX}${orderNumber.toUpperCase()}`;
+    if (token) window.sessionStorage.setItem(key, token);
+    else window.sessionStorage.removeItem(key);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function buildPaymentAuthHeaders(orderNumber: string): Record<string, string> {
+  const payTok = getPaymentToken(orderNumber);
+  if (payTok) return { Authorization: `Bearer ${payTok}` };
+  return {};
+}
+
+export async function createCashfreeOrder(
+  orderNumber: string,
+  options?: { retry?: boolean }
+): Promise<{
+  payment: import('../types').CashfreePaymentRecord;
+  payment_session_id: string;
+  merchant_order_id: string;
+  cashfree_mode: 'sandbox' | 'production';
+}> {
+  return apiRequest(
+    '/api/cashfree/create-order',
+    {
+      method: 'POST',
+      headers: buildPaymentAuthHeaders(orderNumber),
+      body: JSON.stringify({ order_number: orderNumber, retry: Boolean(options?.retry) }),
+    },
+    !getPaymentToken(orderNumber)
+  );
+}
+
+export async function verifyCashfreeOrder(orderNumber: string): Promise<{
+  settled: boolean;
+  payment: import('../types').CashfreePaymentRecord;
+  order_payment_status: string;
+  order_total: number;
+}> {
+  return apiRequest(
+    `/api/cashfree/verify/${encodeURIComponent(orderNumber)}`,
+    {
+      method: 'GET',
+      headers: buildPaymentAuthHeaders(orderNumber),
+    },
+    !getPaymentToken(orderNumber)
+  );
 }
 
 export async function trackGuestOrder(orderNumber: string, customerMobile: string): Promise<CustomerOrder> {
@@ -553,6 +624,45 @@ export async function bulkImportProductsCsv(rows: Record<string, string>[]): Pro
   return apiRequest('/api/admin/products/bulk-import', { method: 'POST', body: JSON.stringify({ rows }) });
 }
 
+export interface SimpleBulkImportRowPayload {
+  rowNumber: number;
+  image_filename: string;
+  product_name: string;
+  mrp: number;
+  offer_price: number;
+  image_data_url: string;
+}
+
+export interface SimpleBulkImportFailedRow {
+  rowNumber: number;
+  image_filename: string;
+  product_name: string;
+  mrp: string | number;
+  offer_price: string | number;
+  error: string;
+}
+
+export interface SimpleBulkImportResponse {
+  ok: boolean;
+  succeeded: {
+    rowNumber: number;
+    id: string;
+    product_name: string;
+    image_url: string;
+    mrp: number;
+    offer_price: number;
+    discount_percentage: number;
+  }[];
+  failed: SimpleBulkImportFailedRow[];
+}
+
+export async function simpleBulkImportProducts(rows: SimpleBulkImportRowPayload[]): Promise<SimpleBulkImportResponse> {
+  return apiRequest('/api/admin/products/simple-bulk-import', {
+    method: 'POST',
+    body: JSON.stringify({ rows }),
+  });
+}
+
 export async function createSupplier(input: Omit<Supplier, 'id' | 'is_active' | 'created_at' | 'updated_at'>): Promise<Supplier> {
   const res = await apiRequest<{ supplier: Supplier }>('/api/admin/suppliers', { method: 'POST', body: JSON.stringify(input) });
   return res.supplier;
@@ -639,6 +749,119 @@ export async function sendWhatsAppBroadcast(payload: {
     method: 'POST',
     body: JSON.stringify(payload),
   });
+}
+
+export async function getWhatsAppAdminOverview(filters?: {
+  status?: string;
+  event_type?: string;
+  language?: string;
+  search?: string;
+}): Promise<WhatsAppAdminOverview> {
+  const qs = new URLSearchParams();
+  if (filters?.status && filters.status !== 'all') qs.set('status', filters.status);
+  if (filters?.event_type && filters.event_type !== 'all') qs.set('event_type', filters.event_type);
+  if (filters?.language && filters.language !== 'all') qs.set('language', filters.language);
+  if (filters?.search) qs.set('search', filters.search);
+  const query = qs.toString();
+  return apiRequest<WhatsAppAdminOverview>(`/api/admin/whatsapp/overview${query ? `?${query}` : ''}`);
+}
+
+export async function testWhatsAppConnection(senderId?: string): Promise<{
+  ok: boolean;
+  connection_status: string;
+  error?: string | null;
+  verified_name?: string;
+  display_phone_number?: string;
+  sender?: WhatsAppSenderProfile;
+}> {
+  return apiRequest('/api/admin/whatsapp/test-connection', {
+    method: 'POST',
+    body: JSON.stringify(senderId ? { sender_id: senderId } : {}),
+  });
+}
+
+export async function createWhatsAppSender(payload: {
+  display_name: string;
+  phone_number: string;
+  phone_number_id: string;
+  waba_id?: string;
+  api_version?: string;
+  token_env_key?: string;
+  is_active?: boolean;
+  is_default?: boolean;
+  is_enabled?: boolean;
+  verification_status?: 'pending' | 'verified' | 'invalid';
+}): Promise<WhatsAppSenderProfile> {
+  const res = await apiRequest<{ sender: WhatsAppSenderProfile }>('/api/admin/whatsapp/senders', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return res.sender;
+}
+
+export async function updateWhatsAppSender(
+  id: string,
+  payload: Partial<{
+    display_name: string;
+    waba_id: string;
+    api_version: string;
+    is_enabled: boolean;
+    is_active: boolean;
+    is_default: boolean;
+    verification_status: 'pending' | 'verified' | 'invalid';
+  }>
+): Promise<WhatsAppSenderProfile> {
+  const res = await apiRequest<{ sender: WhatsAppSenderProfile }>(`/api/admin/whatsapp/senders/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+  return res.sender;
+}
+
+export async function updateWhatsAppSettings(
+  payload: Partial<WhatsAppNotificationSettings>
+): Promise<WhatsAppNotificationSettings> {
+  const res = await apiRequest<{ settings: WhatsAppNotificationSettings }>('/api/admin/whatsapp/settings', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+  return res.settings;
+}
+
+export async function updateWhatsAppTemplate(
+  id: string,
+  payload: Partial<Pick<WhatsAppTemplateRecord, 'meta_template_name' | 'body_template' | 'meta_status' | 'is_enabled'>>
+): Promise<WhatsAppTemplateRecord> {
+  const res = await apiRequest<{ template: WhatsAppTemplateRecord }>(`/api/admin/whatsapp/templates/${id}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+  return res.template;
+}
+
+export async function previewWhatsAppTemplate(payload: {
+  body_template: string;
+  customer_name?: string;
+  order_number?: string;
+  order_total?: string;
+  payment_status?: string;
+  pickup_slot?: string;
+  items_summary?: string;
+  refund_amount?: string;
+}): Promise<string> {
+  const res = await apiRequest<{ preview: string }>('/api/admin/whatsapp/templates/preview', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return res.preview;
+}
+
+export async function retryWhatsAppNotificationById(id: string): Promise<WhatsAppNotificationLog> {
+  const res = await apiRequest<{ notification: WhatsAppNotificationLog }>(
+    `/api/admin/whatsapp/notifications/${id}/retry`,
+    { method: 'POST' }
+  );
+  return res.notification;
 }
 
 export async function adjustLoyaltyPoints(payload: {

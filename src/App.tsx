@@ -1,4 +1,4 @@
-import { Suspense, lazy } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { ToastProvider } from './context/ToastContext';
 import { AuthProvider } from './context/AuthContext';
@@ -6,6 +6,7 @@ import { CustomerAuthProvider } from './context/CustomerAuthContext';
 import { CartProvider } from './context/CartContext';
 import { WishlistProvider } from './context/WishlistContext';
 import { StorefrontProvider } from './context/StorefrontContext';
+import { INTRO_SESSION_KEY, IntroScreen } from './components/IntroScreen';
 import { StorefrontPage } from './pages/StorefrontPage';
 import { OffersPage } from './pages/OffersPage';
 import { ProductsPage } from './pages/ProductsPage';
@@ -14,6 +15,7 @@ import { ProductDetailPage } from './pages/ProductDetailPage';
 import { CartPage } from './pages/CartPage';
 import { CheckoutPage } from './pages/CheckoutPage';
 import { OrderConfirmationPage } from './pages/OrderConfirmationPage';
+import { CashfreeReturnPage } from './pages/CashfreeReturnPage';
 import { TrackOrderPage } from './pages/TrackOrderPage';
 import { AccountPage } from './pages/AccountPage';
 
@@ -30,10 +32,46 @@ function PageLoader() {
   );
 }
 
+function shouldPlayIntroOnLoad(): boolean {
+  try {
+    if (typeof window === 'undefined') return false;
+    if (window.location.pathname.startsWith('/pay/')) return false;
+    return window.sessionStorage.getItem(INTRO_SESSION_KEY) !== '1';
+  } catch {
+    return false;
+  }
+}
+
 function CustomerRoutes() {
+  const [showIntro, setShowIntro] = useState<boolean>(() => shouldPlayIntroOnLoad());
+
+  const handleIntroComplete = useCallback(() => {
+    try {
+      window.sessionStorage.setItem(INTRO_SESSION_KEY, '1');
+    } catch {
+      // Ignore storage restrictions; still dismiss intro cleanly
+    }
+    setShowIntro(false);
+  }, []);
+
+  useEffect(() => {
+    if (!showIntro) return;
+    try {
+      window.sessionStorage.setItem(INTRO_SESSION_KEY, '1');
+    } catch {
+      // Ignore storage errors
+    }
+    // Fail-safe guard so the homepage is never blocked
+    const failSafeTimer = window.setTimeout(() => {
+      setShowIntro(false);
+    }, 4500);
+    return () => window.clearTimeout(failSafeTimer);
+  }, [showIntro]);
+
   return (
     <StorefrontProvider>
       <CustomerAuthProvider>
+        {showIntro && <IntroScreen onComplete={handleIntroComplete} />}
         <Suspense fallback={<PageLoader />}>
           <Routes>
             <Route path="/" element={<StorefrontPage />} />
@@ -46,6 +84,8 @@ function CustomerRoutes() {
             <Route path="/rewards" element={<RewardsPage />} />
             <Route path="/cart" element={<CartPage />} />
             <Route path="/checkout" element={<CheckoutPage />} />
+            <Route path="/pay/upi/:orderNumber" element={<Navigate to="/track-order" replace />} />
+            <Route path="/pay/cashfree/return" element={<CashfreeReturnPage />} />
             <Route path="/order-confirmation/:orderNumber" element={<OrderConfirmationPage />} />
             <Route path="/track-order" element={<TrackOrderPage />} />
             <Route path="/account" element={<AccountPage />} />
@@ -67,6 +107,7 @@ export function App() {
               <Suspense fallback={<PageLoader />}>
                 <Routes>
                   <Route path="/admin" element={<AdminPage />} />
+                  <Route path="/admin/whatsapp" element={<AdminPage initialTab="whatsapp" />} />
                   <Route path="/*" element={<CustomerRoutes />} />
                 </Routes>
               </Suspense>

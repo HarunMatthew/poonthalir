@@ -415,5 +415,7 @@ export const ORDER_STATUS_FLOW: OrderStatus[] = [
 export const PAYMENT_STATUS_LABELS: Record<PaymentStatus, string> = {
   pending_payment: 'Pending Payment',
   paid_at_store: 'Paid at Store',
+  paid_upi: 'Paid via UPI',
+  paid_cashfree: 'Paid via Cashfree',
   refunded: 'Refunded',
 };

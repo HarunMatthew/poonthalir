@@ -5,6 +5,7 @@ import {
   Calendar,
   Check,
   Clock,
+  CreditCard,
   Eye,
   MessageCircle,
   Printer,
@@ -14,12 +15,14 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  CashfreePaymentRecord,
   CustomerOrder,
   NotificationEvent,
   OrderStatus,
   PaymentStatus,
   PickupSlot,
   StoreSettings,
+  UpiPaymentAttempt,
 } from '../../types';
 import {
   formatCurrency,
@@ -28,7 +31,10 @@ import {
   ORDER_STATUS_LABELS,
   PAYMENT_STATUS_LABELS,
 } from '../../lib/utils';
-import { retryOrderWhatsAppNotification, updateAdminOrder } from '../../lib/dataService';
+import {
+  retryOrderWhatsAppNotification,
+  updateAdminOrder,
+} from '../../lib/dataService';
 import { useToast } from '../../context/ToastContext';
 
 interface AdminOrdersProps {
@@ -36,6 +42,8 @@ interface AdminOrdersProps {
   pickupSlots: PickupSlot[];
   settings: StoreSettings;
   whatsappConfigured?: boolean;
+  upiAttempts?: UpiPaymentAttempt[];
+  cashfreePayments?: CashfreePaymentRecord[];
   onRefresh: () => Promise<void>;
 }
 
@@ -48,7 +56,7 @@ const STATUS_BADGE: Record<OrderStatus, string> = {
   cancelled: 'bg-red-500/15 border-red-400/40 text-red-300',
 };
 
-export function AdminOrders({ orders, pickupSlots, settings, whatsappConfigured, onRefresh }: AdminOrdersProps) {
+export function AdminOrders({ orders, pickupSlots, settings, whatsappConfigured, upiAttempts = [], cashfreePayments = [], onRefresh }: AdminOrdersProps) {
   const { showToast } = useToast();
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | OrderStatus>('all');
@@ -73,6 +81,16 @@ export function AdminOrders({ orders, pickupSlots, settings, whatsappConfigured,
     setRefundAmount(String(o.refund_amount || 0));
     setRefundNotes(o.refund_notes || '');
   };
+
+  const selectedOrderUpiAttempts = useMemo(() => {
+    if (!selectedOrder) return [];
+    return upiAttempts.filter((a) => a.order_id === selectedOrder.id);
+  }, [selectedOrder, upiAttempts]);
+
+  const selectedOrderCashfreePayments = useMemo(() => {
+    if (!selectedOrder) return [];
+    return cashfreePayments.filter((p) => p.order_id === selectedOrder.id);
+  }, [selectedOrder, cashfreePayments]);
 
   const filteredOrders = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -579,6 +597,74 @@ export function AdminOrders({ orders, pickupSlots, settings, whatsappConfigured,
               ))}
             </div>
 
+            {selectedOrderCashfreePayments.length > 0 && (
+              <div className="rounded-xl bg-[#0B0B0B] border border-[#D4AF37]/35 p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#F5D76E]">
+                    <CreditCard className="h-4 w-4 text-[#D4AF37]" /> Cashfree Payment Details (Read-Only)
+                  </p>
+                  <span className="text-[11px] text-[#BDBDBD]">
+                    {PAYMENT_STATUS_LABELS[selectedOrder.payment_status]}
+                  </span>
+                </div>
+                <div className="space-y-2 max-h-60 overflow-y-auto">
+                  {selectedOrderCashfreePayments.map((cf) => (
+                    <div key={cf.id} className="rounded-lg bg-[#151515] border border-white/10 p-3 text-xs space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-mono font-semibold text-[#F5D76E]">{cf.merchant_order_id}</span>
+                        <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold text-white">
+                          {cf.status}
+                        </span>
+                      </div>
+                      <div className="grid sm:grid-cols-2 gap-x-4 gap-y-1 text-[11px] text-[#BDBDBD]">
+                        <span>Order Number: <strong className="text-white">{cf.order_number}</strong></span>
+                        <span>Amount: <strong className="text-white">{formatCurrency(cf.amount)} {cf.currency}</strong></span>
+                        <span>Cashfree Order ID: <span className="font-mono text-white">{cf.cf_order_id || '—'}</span></span>
+                        <span>Cashfree Payment ID: <span className="font-mono text-white">{cf.cf_payment_id || '—'}</span></span>
+                        <span>Bank Reference: <span className="font-mono text-white">{cf.bank_reference || '—'}</span></span>
+                        <span>Payment Group: <span className="text-white uppercase">{cf.payment_group || '—'}</span></span>
+                        <span>Verified Via: <span className="text-white uppercase">{cf.verified_via || '—'}</span></span>
+                        <span>Payment Date: <span className="text-white">{cf.paid_at ? new Date(cf.paid_at).toLocaleString() : '—'}</span></span>
+                        <span>Created: <span className="text-white">{new Date(cf.created_at).toLocaleString()}</span></span>
+                        {cf.payment_message && <span className="sm:col-span-2">Message: <span className="text-white">{cf.payment_message}</span></span>}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {selectedOrderUpiAttempts.length > 0 && (
+              <div className="rounded-xl bg-[#0B0B0B] border border-white/15 p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#BDBDBD]">
+                    <Clock className="h-4 w-4 text-[#D4AF37]" /> Historical UPI QR Attempts (Read-Only)
+                  </p>
+                  <span className="text-[11px] text-[#BDBDBD]">
+                    {PAYMENT_STATUS_LABELS[selectedOrder.payment_status]}
+                  </span>
+                </div>
+
+                <div className="space-y-2 max-h-40 overflow-y-auto">
+                  {selectedOrderUpiAttempts.map((att) => (
+                    <div key={att.id} className="rounded-lg bg-[#151515] border border-white/10 p-2.5 text-xs space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-mono text-[#F5D76E]">{att.receiving_upi_id}</span>
+                        <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold text-white">
+                          {att.status}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-[#BDBDBD]">
+                        <span>Amount: {formatCurrency(att.amount)}</span>
+                        <span>UTR: {att.utr_reference || 'Not submitted'}</span>
+                        <span>Created: {new Date(att.created_at).toLocaleString()}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div className="grid sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-xs font-semibold uppercase tracking-wider text-[#D4AF37] mb-1.5">Order Status</label>
@@ -599,21 +685,37 @@ export function AdminOrders({ orders, pickupSlots, settings, whatsappConfigured,
                 <label className="block text-xs font-semibold uppercase tracking-wider text-[#D4AF37] mb-1.5">Payment Status</label>
                 <select
                   value={selectedOrder.payment_status}
-                  disabled={updatingId === selectedOrder.id}
+                  disabled={
+                    updatingId === selectedOrder.id ||
+                    selectedOrder.payment_method === 'cashfree_upi' ||
+                    selectedOrder.payment_status === 'paid_cashfree' ||
+                    selectedOrder.payment_status === 'paid_upi'
+                  }
                   onChange={(e) => void handleOrderUpdate(selectedOrder, { payment_status: e.target.value as PaymentStatus })}
-                  className="w-full rounded-xl bg-[#0B0B0B] border border-[#D4AF37]/30 px-3.5 py-2.5 text-sm text-white"
+                  className="w-full rounded-xl bg-[#0B0B0B] border border-[#D4AF37]/30 px-3.5 py-2.5 text-sm text-white disabled:opacity-60"
                 >
-                  {Object.entries(PAYMENT_STATUS_LABELS).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+                  {(Object.entries(PAYMENT_STATUS_LABELS) as [PaymentStatus, string][]).map(([k, label]) => (
+                    <option
+                      key={k}
+                      value={k}
+                      disabled={k === 'paid_cashfree' || k === 'paid_upi'}
+                    >
+                      {label}
+                    </option>
+                  ))}
                 </select>
               </div>
             </div>
 
             <div className="flex flex-wrap justify-between gap-3 pt-3 border-t border-white/10">
-              {selectedOrder.payment_status !== 'paid_at_store' && (
-                <button type="button" onClick={() => void handleOrderUpdate(selectedOrder, { payment_status: 'paid_at_store' })} className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-[#0B0B0B]">
-                  <Wallet className="h-4 w-4" /> Mark Paid at Store
-                </button>
-              )}
+              {selectedOrder.payment_method !== 'cashfree_upi' &&
+                selectedOrder.payment_status !== 'paid_at_store' &&
+                selectedOrder.payment_status !== 'paid_cashfree' &&
+                selectedOrder.payment_status !== 'paid_upi' && (
+                  <button type="button" onClick={() => void handleOrderUpdate(selectedOrder, { payment_status: 'paid_at_store' })} className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-[#0B0B0B]">
+                    <Wallet className="h-4 w-4" /> Mark Paid at Store
+                  </button>
+                )}
               <button type="button" onClick={() => setSelectedOrder(null)} className="ml-auto inline-flex items-center gap-1.5 rounded-xl bg-[#D4AF37] px-5 py-2 text-xs font-bold text-[#0B0B0B]">
                 <Check className="h-4 w-4" /> Done
               </button>

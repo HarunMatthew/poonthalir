@@ -298,11 +298,15 @@
     "payableAtStore": "स्टोर पर देय",
     "pickupLocation": "पिकअप स्थान",
     "confirmOrder": "स्टोर पिकअप ऑर्डर कन्फर्म करें",
+    "payOnline": "ऑनलाइन भुगतान करें",
     "confirming": "स्लॉट कन्फर्म हो रहा है...",
     "errName": "कृपया अपना पूरा नाम दर्ज करें।",
     "errMobile": "कृपया 6–9 से शुरू होने वाला मान्य 10 अंकों का मोबाइल नंबर दर्ज करें।",
     "errSlot": "कृपया एक उपलब्ध पिकअप तिथि और समय स्लॉट चुनें।",
-    "errMinOrder": "स्टोर पिकअप के लिए न्यूनतम ऑर्डर मूल्य {{amount}} है।"
+    "errMinOrder": "स्टोर पिकअप के लिए न्यूनतम ऑर्डर मूल्य {{amount}} है।",
+    "payViaCashfree": "ऑनलाइन भुगतान — Cashfree",
+    "payViaCashfreeDesc": "Cashfree के माध्यम से UPI, कार्ड या नेटबैंकिंग द्वारा सुरक्षित भुगतान करें।",
+    "payViaCashfreeMethods": "चेकआउट के बाद त्वरित गेटवे सत्यापन।"
   },
   "confirmation": {
     "badge": "स्टोर पिकअप की पुष्टि हुई",
@@ -323,7 +327,8 @@
     "printReceiptBtn": "रसीद प्रिंट / डाउनलोड करें",
     "continueShopping": "खरीदारी जारी रखें",
     "whatsappStatus": "WhatsApp सूचना स्थिति",
-    "loyaltyEarnedBadge": "+{{pts}} पूनथलिर लॉयल्टी पॉइंट्स मिले!"
+    "loyaltyEarnedBadge": "+{{pts}} पूनथलिर लॉयल्टी पॉइंट्स मिले!",
+    "paymentVerifiedDesc": "आपका ऑनलाइन भुगतान सत्यापित हो गया है। पिकअप काउंटर पर अपना ऑर्डर आईडी दिखाएं।"
   },
   "tracking": {
     "subtitle": "गेस्ट पिकअप ट्रैकर",
@@ -363,7 +368,17 @@
     "paymentStatuses": {
       "pending_payment": "भुगतान लंबित",
       "paid_at_store": "स्टोर पर भुगतान किया गया",
-      "refunded": "वापस किया गया"
+      "refunded": "वापस किया गया",
+      "paid_upi": "UPI द्वारा भुगतान किया गया",
+      "paid_cashfree": "Cashfree द्वारा भुगतान किया गया"
+    },
+    "paymentSummary": {
+      "paidCashfree": "Cashfree द्वारा भुगतान किया गया ({{amount}})",
+      "paidUpi": "UPI द्वारा भुगतान किया गया ({{amount}})",
+      "paidAtStore": "स्टोर पर भुगतान किया गया ({{amount}})",
+      "refunded": "धनवापसी हो गई ({{amount}})",
+      "cashfreePending": "Cashfree भुगतान लंबित है ({{amount}})",
+      "cashfreeFailed": "Cashfree भुगतान विफल रहा ({{amount}})"
     }
   },
   "rewards": {
@@ -514,5 +529,32 @@
     "saveAddressBtn": "पता सहेजें",
     "noAddresses": "अभी तक कोई सहेजा गया पता नहीं है। तेज़ चेकआउट के लिए जोड़ें।",
     "setDefault": "डिफ़ॉल्ट सेट करें"
+  },
+  "cashfree": {
+    "sandboxBadge": "Cashfree Sandbox Mode",
+    "missingOrder": "भुगतान रिटर्न URL में ऑर्डर नंबर मौजूद नहीं है।",
+    "verifyError": "Cashfree भुगतान स्थिति सत्यापित नहीं हो सकी।",
+    "verifying": "Cashfree Sandbox से भुगतान सत्यापित किया जा रहा है…",
+    "paidTitle": "भुगतान की पुष्टि हो गई!",
+    "paidDesc": "आपका Cashfree Sandbox UPI भुगतान सफलतापूर्वक सत्यापित हो गया है।",
+    "paymentIdLabel": "Cashfree Payment ID",
+    "bankRefLabel": "बैंक संदर्भ संख्या",
+    "failedTitle": "भुगतान पूरा नहीं हुआ",
+    "pendingTitle": "भुगतान पुष्टि की प्रतीक्षा है",
+    "pendingDesc": "अभी तक भुगतान की पुष्टि नहीं हुई है। आप स्थिति पुनः जांच सकते हैं या भुगतान पुनः प्रयास कर सकते हैं।",
+    "checkoutCancelled": "पूरा होने से पहले Cashfree चेकआउट बंद कर दिया गया।",
+    "launchError": "Cashfree Sandbox चेकआउट खोला नहीं जा सका।",
+    "retryError": "नया Cashfree भुगतान सत्र नहीं बन सका।",
+    "launching": "Cashfree खुल रहा है…",
+    "retryBtn": "Cashfree भुगतान पुनः प्रयास करें",
+    "authRequired": "आपका ब्राउज़र सेशन टोकन अनुपलब्ध या समाप्त हो गया है। भुगतान स्थिति देखने के लिए अपना 10 अंकों का मोबाइल नंबर सत्यापित करें।",
+    "verifyMobileLabel": "ऑर्डर मोबाइल नंबर सत्यापित करें",
+    "verifyMobileBtn": "सत्यापित करें",
+    "liveBadge": "Cashfree ऑनलाइन भुगतान",
+    "orderIdLabel": "ऑर्डर आईडी",
+    "amountLabel": "ऑर्डर राशि",
+    "paymentStatusLabel": "भुगतान स्थिति",
+    "checkStatusBtn": "सत्यापन स्थिति जांचें",
+    "viewOrderBtn": "ऑर्डर विवरण देखें"
   }
 }

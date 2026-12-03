@@ -20,12 +20,19 @@ import {
   uploadImageToCloudinary,
   validateImageDataUrl,
 } from './cloudinary.mjs';
+import {
+  createWhatsAppService,
+  normalizeIndianE164,
+  renderTemplateBody,
+} from './whatsappService.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || process.env.API_PORT || 8787);
 const HOST = process.env.HOST || '0.0.0.0';
-const DB_PATH = path.join(__dirname, 'poonthalir.db');
+const DB_PATH = process.env.SQLITE_DB_PATH
+  ? path.resolve(process.env.SQLITE_DB_PATH)
+  : path.join(__dirname, 'poonthalir.db');
 const UPLOADS_DIR = path.join(__dirname, 'uploads');
 const DIST_DIR = path.resolve(__dirname, '..', 'dist');
 
@@ -116,6 +123,11 @@ function verifyToken(token) {
 
 await initSchema(db);
 await seedInitialData(db, { getIstNow, addDaysToIso, hashPassword });
+
+const whatsappService = createWhatsAppService({ db });
+await whatsappService.syncEnvSenderIfEmpty();
+await whatsappService.recoverStuckJobs();
+whatsappService.startWorker();
 const IS_PROD = process.env.NODE_ENV === 'production';
 
 function buildAllowedOrigins() {
@@ -148,7 +160,7 @@ function buildAllowedOrigins() {
 
 const ALLOWED_ORIGINS = buildAllowedOrigins();
 
-const { auth: betterAuthInstance, handler: betterAuthHandler, getSessionFromReq } = createBetterAuth(db, {
+const { auth: betterAuthInstance, handler: betterAuthHandler, getSessionFromReq, fromNodeHeaders } = createBetterAuth(db, {
   secret: AUTH_SECRET,
   baseURL: BETTER_AUTH_URL,
   allowedOrigins: ALLOWED_ORIGINS,
@@ -156,178 +168,61 @@ const { auth: betterAuthInstance, handler: betterAuthHandler, getSessionFromReq 
 
 
 // ============================================================================
-// SERVER-SIDE WHATSAPP DISPATCHER (Never exposes tokens)
+// SERVER-SIDE WHATSAPP DISPATCHER (Async queue via whatsappService, never exposes tokens)
 // ============================================================================
-function buildLocalizedWhatsAppPreview(order, items, eventType) {
-  const lang = order.preferred_language || 'en';
-  const itemLines = items
-    .map((i) => `• ${i.product_name} (${i.variant_name || i.unit_label}) × ${i.quantity} = ₹${i.line_total}`)
-    .join('\n');
-
-  const statusMap = {
-    en: {
-      order_created: 'Order Received',
-      accepted: 'Accepted by Store',
-      preparing: 'Preparing your items',
-      ready_for_pickup: 'Ready for Pickup at Counter',
-      pickup_reminder: 'Friendly Pickup Reminder — Please collect your order during your booked slot',
-      cancelled: 'Order Cancelled',
-    },
-    ta: {
-      order_created: 'ஆர்டர் பெறப்பட்டது',
-      accepted: 'கடையால் ஏற்றுக்கொள்ளப்பட்டது',
-      preparing: 'பொருட்கள் தயார் செய்யப்படுகின்றன',
-      ready_for_pickup: 'கவுண்டரில் பெறத் தயார்',
-      pickup_reminder: 'பிக்கப் நினைவூட்டல் — உங்கள் ஆர்டரை உரிய நேரத்தில் பெற்றுக்கொள்ளவும்',
-      cancelled: 'ஆர்டர் ரத்து செய்யப்பட்டது',
-    },
-    hi: {
-      order_created: 'ऑर्डर प्राप्त हुआ',
-      accepted: 'स्टोर द्वारा स्वीकृत',
-      preparing: 'ऑर्डर तैयार हो रहा है',
-      ready_for_pickup: 'काउंटर पर पिकअप के लिए तैयार',
-      pickup_reminder: 'पिकअप अनुस्मारक — कृपया अपने बुक किए गए समय पर ऑर्डर प्राप्त करें',
-      cancelled: 'ऑर्डर रद्द कर दिया गया',
-    },
-  };
-  const statusText = statusMap[lang]?.[eventType] || statusMap.en[eventType] || eventType;
-
-  if (lang === 'ta') {
-    return `POONTHALIR SUPERMART\nவணக்கம் ${order.customer_name},\nஆர்டர் எண்: ${order.order_number}\nநிலை: ${statusText}\n\nபொருட்கள்:\n${itemLines}\n\nமொத்தம்: ₹${order.total_amount}\nபிக்கப் தேதி: ${order.pickup_date}\nநேரம்: ${order.pickup_slot_label}\nகட்டணம்: கடையில் செலுத்தவும்`;
-  }
-  if (lang === 'hi') {
-    return `POONTHALIR SUPERMART\nनमस्ते ${order.customer_name},\nऑर्डर आईडी: ${order.order_number}\nस्थिति: ${statusText}\n\nआइटम:\n${itemLines}\n\nकुल राशि: ₹${order.total_amount}\nपिकअप तारीख: ${order.pickup_date}\nसमय: ${order.pickup_slot_label}\nभुगतान: स्टोर पर भुगतान करें`;
-  }
-  return `POONTHALIR SUPERMART\nHello ${order.customer_name},\nOrder ID: ${order.order_number}\nStatus: ${statusText}\n\nItems:\n${itemLines}\n\nOrder Total: ₹${order.total_amount}\nPickup Date: ${order.pickup_date}\nPickup Time: ${order.pickup_slot_label}\nPayment: Pay at Store`;
-}
-
-async function sendViaMetaCloudApi({ to, templateName, lang, bodyParams, textFallback }) {
-  const waToken = process.env.WHATSAPP_ACCESS_TOKEN;
-  const waPhoneId = process.env.WHATSAPP_PHONE_NUMBER_ID;
-  if (!waToken || !waPhoneId) {
-    return {
-      status: 'failed',
-      providerId: null,
-      errorMsg:
-        'WhatsApp Business Cloud API credentials (WHATSAPP_ACCESS_TOKEN & WHATSAPP_PHONE_NUMBER_ID) are not configured on the server.',
-    };
-  }
-  try {
-    const payload = bodyParams
-      ? {
-          messaging_product: 'whatsapp',
-          to,
-          type: 'template',
-          template: {
-            name: templateName,
-            language: { code: lang },
-            components: [{ type: 'body', parameters: bodyParams.map((text) => ({ type: 'text', text })) }],
-          },
-        }
-      : { messaging_product: 'whatsapp', to, type: 'text', text: { body: textFallback } };
-
-    const graphRes = await fetch(`https://graph.facebook.com/v21.0/${waPhoneId}/messages`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${waToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const graphJson = await graphRes.json().catch(() => ({}));
-    if (graphRes.ok) {
-      return { status: 'sent', providerId: graphJson?.messages?.[0]?.id || null, errorMsg: null };
-    }
-    return {
-      status: 'failed',
-      providerId: null,
-      errorMsg: graphJson?.error?.message || `WhatsApp Cloud API returned HTTP ${graphRes.status}`,
-    };
-  } catch (err) {
-    return { status: 'failed', providerId: null, errorMsg: err?.message || 'Network error calling WhatsApp Cloud API' };
-  }
-}
-
 async function dispatchWhatsAppNotification(orderId, eventType, forceRetry = false) {
-  const settings = (await db.get('SELECT * FROM store_settings WHERE id = 1'));
-  const order = (await db.get('SELECT * FROM customer_orders WHERE id = ?', orderId));
-  if (!order) throw new Error('Order not found');
-  if (!settings?.whatsapp_notifications_enabled || !order.whatsapp_consent) return null;
-
-  const existing = (await db.get('SELECT * FROM whatsapp_notifications WHERE order_id = ? AND event_type = ?', orderId, eventType));
-
-  if (existing && (existing.status === 'sent' || existing.status === 'delivered') && !forceRetry) {
-    return existing;
-  }
-
-  const items = (await db.all('SELECT * FROM order_items WHERE order_id = ?', orderId));
-  const lang = order.preferred_language || 'en';
-  const templateName =
-    lang === 'ta'
-      ? settings.whatsapp_template_ta || 'poonthalir_order_update_ta'
-      : lang === 'hi'
-      ? settings.whatsapp_template_hi || 'poonthalir_order_update_hi'
-      : settings.whatsapp_template_en || 'poonthalir_order_update_en';
-
-  const preview = buildLocalizedWhatsAppPreview(order, items, eventType);
-  const recipient = `91${order.customer_mobile}`;
-  const itemSummary = items.map((i) => `${i.product_name} (${i.variant_name || i.unit_label}) x${i.quantity}`).join(', ');
-
-  const result = await sendViaMetaCloudApi({
-    to: recipient,
-    templateName,
-    lang,
-    bodyParams: [
-      order.customer_name,
-      order.order_number,
-      itemSummary,
-      `₹${order.total_amount}`,
-      `${order.pickup_date} (${order.pickup_slot_label})`,
-      eventType,
-    ],
-  });
-
-  if (existing) {
-    (await db.run(`UPDATE whatsapp_notifications SET
-        language = ?, recipient_mobile = ?, template_name = ?, message_preview = ?,
-        status = ?, provider_message_id = ?, error_message = ?,
-        attempts = attempts + 1, updated_at = datetime('now')
-       WHERE id = ?`, lang, recipient, templateName, preview, result.status, result.providerId, result.errorMsg, existing.id));
-    return (await db.get('SELECT * FROM whatsapp_notifications WHERE id = ?', existing.id));
-  }
-
-  const notifId = crypto.randomUUID();
-  (await db.run(`INSERT INTO whatsapp_notifications (
-      id, order_id, event_type, language, recipient_mobile, template_name,
-      message_preview, status, provider_message_id, error_message, attempts
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`, notifId, orderId, eventType, lang, recipient, templateName, preview, result.status, result.providerId, result.errorMsg));
-
-  return (await db.get('SELECT * FROM whatsapp_notifications WHERE id = ?', notifId));
+  return whatsappService.enqueueOrderNotification(orderId, eventType, { forceRetry });
 }
 
 async function dispatchStandaloneWhatsApp({ eventType, mobile, lang, message }) {
-  const settings = (await db.get('SELECT * FROM store_settings WHERE id = 1'));
-  const cleanMob = String(mobile || '').replace(/[^0-9]/g, '').slice(-10);
-  const recipient = `91${cleanMob}`;
-  const useLang = ['en', 'ta', 'hi'].includes(lang) ? lang : 'en';
-  const templateName =
-    useLang === 'ta'
-      ? settings?.whatsapp_template_ta || 'poonthalir_order_update_ta'
-      : useLang === 'hi'
-      ? settings?.whatsapp_template_hi || 'poonthalir_order_update_hi'
-      : settings?.whatsapp_template_en || 'poonthalir_order_update_en';
+  const settings = await db.get('SELECT * FROM whatsapp_notification_settings WHERE id = 1');
+  const storeSettings = await db.get('SELECT whatsapp_notifications_enabled FROM store_settings WHERE id = 1');
+  const globalEnabled = settings ? Boolean(settings.is_enabled) : Boolean(storeSettings?.whatsapp_notifications_enabled);
+  if (!globalEnabled) return null;
 
-  const result = await sendViaMetaCloudApi({
-    to: recipient,
-    templateName,
-    lang: useLang,
-    textFallback: message,
-  });
+  const useLang = ['en', 'ta', 'hi'].includes(lang) ? lang : 'en';
+  const normalized = normalizeIndianE164(mobile);
+  const tpl = await db.get(
+    `SELECT * FROM whatsapp_templates WHERE event_type = ? AND language = ?`,
+    eventType,
+    useLang
+  );
+  const templateName = tpl?.template_name || `poonthalir_${eventType}_${useLang}`;
+  const activeSender = await whatsappService.getActiveSender();
 
   const id = crypto.randomUUID();
-  (await db.run(`INSERT INTO whatsapp_notifications (
-      id, order_id, event_type, language, recipient_mobile, template_name,
-      message_preview, status, provider_message_id, error_message, attempts
-    ) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 1)`, id, eventType, useLang, recipient, templateName, message, result.status, result.providerId, result.errorMsg));
+  if (!normalized) {
+    await db.run(
+      `INSERT INTO whatsapp_notifications (
+         id, order_id, event_type, language, recipient_mobile, template_name,
+         message_preview, status, error_code, error_message, is_permanent_error, attempts
+       ) VALUES (?, NULL, ?, ?, ?, ?, ?, 'failed', 'INVALID_PHONE', 'Invalid Indian mobile number for E.164 +91 format.', 1, 1)`,
+      id,
+      eventType,
+      useLang,
+      String(mobile || ''),
+      templateName,
+      message
+    );
+    return db.get('SELECT * FROM whatsapp_notifications WHERE id = ?', id);
+  }
 
-  return (await db.get('SELECT * FROM whatsapp_notifications WHERE id = ?', id));
+  await db.run(
+    `INSERT INTO whatsapp_notifications (
+       id, order_id, event_type, language, recipient_mobile, template_name,
+       message_preview, status, sender_id, sender_phone, attempts, max_attempts, next_retry_at
+     ) VALUES (?, NULL, ?, ?, ?, ?, ?, 'pending', ?, ?, 0, 4, datetime('now'))`,
+    id,
+    eventType,
+    useLang,
+    normalized.metaTo,
+    templateName,
+    message,
+    activeSender?.id || null,
+    activeSender?.phone_number || null
+  );
+  void whatsappService.processQueueBatch();
+  return db.get('SELECT * FROM whatsapp_notifications WHERE id = ?', id);
 }
 
 function sendJson(res, status, data) {
@@ -797,11 +692,291 @@ const limitCustomerLogin = createRateLimiter({ windowMs: WINDOW_15M, max: 15, ke
 const limitCustomerRegister = createRateLimiter({ windowMs: WINDOW_15M, max: 10, keyPrefix: 'cust_reg' });
 const limitOrderCreate = createRateLimiter({ windowMs: WINDOW_15M, max: 20, keyPrefix: 'order_create' });
 const limitOrderTrack = createRateLimiter({ windowMs: WINDOW_15M, max: 30, keyPrefix: 'order_track' });
+const limitUpiAction = createRateLimiter({ windowMs: WINDOW_15M, max: 40, keyPrefix: 'upi_action' });
+
+const UPI_PAYMENT_WINDOW_MS = 10 * 60 * 1000;
+
+function isValidUpiId(raw) {
+  const val = String(raw || '').trim();
+  if (!val || val.length > 128) return false;
+  return /^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}@[a-zA-Z0-9][a-zA-Z0-9.-]{1,63}$/.test(val);
+}
+
+function isValidUtrRef(raw) {
+  const val = String(raw || '').trim();
+  return /^[a-zA-Z0-9_-]{6,64}$/.test(val);
+}
+
+function buildUpiUri({ upiId, displayName, amount, orderNumber }) {
+  const params = new URLSearchParams({
+    pa: upiId,
+    pn: displayName || 'POONTHALIR',
+    am: Number(amount).toFixed(2),
+    cu: 'INR',
+    tr: orderNumber,
+    tn: `Poonthalir Order ${orderNumber}`,
+  });
+  return `upi://pay?${params.toString()}`;
+}
+
+async function authorizeCustomerOrderAccess(req, order, urlObj) {
+  const authHeader = String(req.headers.authorization || '');
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const headerToken = String(req.headers['x-payment-token'] || '').trim();
+  const queryToken = urlObj?.searchParams?.get('token') || '';
+  const rawToken = headerToken || bearerToken || queryToken;
+  if (rawToken) {
+    const verified = verifyToken(rawToken);
+    if (verified) {
+      if (
+        verified.type === 'upi_payment' &&
+        verified.order_id === order.id &&
+        verified.order_number === order.order_number
+      ) {
+        return true;
+      }
+      if (verified.type === 'customer' && verified.mobile === order.customer_mobile) {
+        return true;
+      }
+    }
+  }
+  const session = await getSessionFromReq(req);
+  if (session?.user?.mobile && String(session.user.mobile).replace(/[^0-9]/g, '') === order.customer_mobile) {
+    return true;
+  }
+  return false;
+}
+
+const CASHFREE_API_VERSION = process.env.CASHFREE_API_VERSION || '2025-01-01';
+
+function getCashfreeConfig() {
+  const rawEnv = String(process.env.CASHFREE_ENV || 'sandbox').trim().toLowerCase();
+  if (rawEnv !== 'sandbox' && rawEnv !== 'production') {
+    return { configured: false, invalidEnv: true, mode: 'sandbox', baseUrl: '', clientId: '', clientSecret: '' };
+  }
+  const mode = rawEnv;
+  const baseUrl = mode === 'production' ? 'https://api.cashfree.com/pg' : 'https://sandbox.cashfree.com/pg';
+  const clientId = String(process.env.CASHFREE_CLIENT_ID || process.env.CASHFREE_APP_ID || '').trim();
+  const clientSecret = String(process.env.CASHFREE_CLIENT_SECRET || process.env.CASHFREE_SECRET_KEY || '').trim();
+  return {
+    configured: Boolean(clientId && clientSecret),
+    invalidEnv: false,
+    mode,
+    baseUrl,
+    clientId,
+    clientSecret,
+  };
+}
+
+function isCashfreeConfigured() {
+  return getCashfreeConfig().configured;
+}
+
+async function callCashfreeApi(apiPath, { method = 'GET', body } = {}) {
+  const cfg = getCashfreeConfig();
+  if (cfg.invalidEnv) {
+    throw new Error('Invalid CASHFREE_ENV. Expected "sandbox" or "production".');
+  }
+  if (!cfg.configured) {
+    throw new Error(`Cashfree (${cfg.mode}) credentials are not configured.`);
+  }
+  const targetUrl = `${cfg.baseUrl}${apiPath}`;
+  if (
+    !targetUrl.startsWith('https://sandbox.cashfree.com/pg/') &&
+    !targetUrl.startsWith('https://api.cashfree.com/pg/')
+  ) {
+    throw new Error('Blocked invalid Cashfree API endpoint.');
+  }
+  const res = await fetch(targetUrl, {
+    method,
+    headers: {
+      'Content-Type': 'application/json',
+      'x-api-version': CASHFREE_API_VERSION,
+      'x-client-id': cfg.clientId,
+      'x-client-secret': cfg.clientSecret,
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    json = { raw: text };
+  }
+  if (!res.ok) {
+    const errMsg = json?.message || json?.error || `Cashfree API error (${res.status})`;
+    const err = new Error(errMsg);
+    err.statusCode = res.status;
+    err.payload = json;
+    throw err;
+  }
+  return json;
+}
+
+function verifyCashfreeWebhookSignature(req) {
+  const cfg = getCashfreeConfig();
+  if (!cfg.configured || cfg.invalidEnv) return false;
+  const sigHeader = String(req.headers['x-webhook-signature'] || '').trim();
+  const tsHeader = String(req.headers['x-webhook-timestamp'] || '').trim();
+  const rawBody = typeof req.rawBody === 'string' ? req.rawBody : '';
+  if (!sigHeader || !tsHeader || !rawBody) return false;
+
+  const computedBase64 = crypto
+    .createHmac('sha256', cfg.clientSecret)
+    .update(`${tsHeader}${rawBody}`)
+    .digest('base64');
+
+  const sigBuf = Buffer.from(sigHeader, 'base64');
+  const computedBuf = Buffer.from(computedBase64, 'base64');
+  if (sigBuf.length === 0 || sigBuf.length !== computedBuf.length) return false;
+  return crypto.timingSafeEqual(sigBuf, computedBuf);
+}
+
+function sanitizeCashfreePaymentForCustomer(row) {
+  if (!row) return null;
+  const { raw_order_response: _rawOrder, raw_payment_response: _rawPayment, ...safe } = row;
+  return safe;
+}
+
+async function verifyAndSettleCashfreeOrder({ order, cfRow, via = 'api' }) {
+  const paymentsPayload = await callCashfreeApi(
+    `/orders/${encodeURIComponent(cfRow.merchant_order_id)}/payments`,
+    { method: 'GET' }
+  );
+  const paymentsList = Array.isArray(paymentsPayload) ? paymentsPayload : [];
+  const expectedAmount = Number(Number(order.total_amount).toFixed(2));
+
+  const matchedSuccess = paymentsList.find((p) => {
+    const statusOk = String(p?.payment_status || '').toUpperCase() === 'SUCCESS';
+    const capturedOk = p?.is_captured !== false;
+    const cfPayId = String(p?.cf_payment_id || '').trim();
+    const paymentIdOk = cfPayId.length > 0;
+    const orderMatch = String(p?.order_id || '') === cfRow.merchant_order_id;
+    const currencyMatch = String(p?.payment_currency || '').toUpperCase() === 'INR';
+    const amountMatch = Math.abs(Number(p?.payment_amount) - expectedAmount) <= 0.01;
+    return statusOk && capturedOk && paymentIdOk && orderMatch && currencyMatch && amountMatch;
+  });
+
+  if (matchedSuccess) {
+    const cfPaymentId = String(matchedSuccess.cf_payment_id).trim();
+    const bankRef = matchedSuccess.bank_reference ? String(matchedSuccess.bank_reference) : null;
+    const payGroup = matchedSuccess.payment_group ? String(matchedSuccess.payment_group) : null;
+    const payMsg = matchedSuccess.payment_message ? String(matchedSuccess.payment_message) : 'Transaction successful';
+
+    let finalOrderPaymentStatus = order.payment_status;
+    let settled = false;
+
+    await db.transaction(async (tx) => {
+      const freshOrder = await tx.get('SELECT id, payment_status FROM customer_orders WHERE id = ?', order.id);
+      if (!freshOrder) throw new Error('Order not found.');
+      const freshCf = await tx.get('SELECT * FROM cashfree_payments WHERE id = ?', cfRow.id);
+      const otherPaidCf = await tx.get(
+        `SELECT id FROM cashfree_payments WHERE order_id = ? AND status = 'PAID' AND id != ? LIMIT 1`,
+        order.id,
+        cfRow.id
+      );
+      const paidUpi = await tx.get(
+        `SELECT id FROM upi_payment_attempts WHERE order_id = ? AND status = 'PAID' LIMIT 1`,
+        order.id
+      );
+
+      if (
+        otherPaidCf ||
+        paidUpi ||
+        ['paid_upi', 'paid_at_store', 'refunded'].includes(freshOrder.payment_status)
+      ) {
+        finalOrderPaymentStatus = freshOrder.payment_status;
+        settled = freshOrder.payment_status === 'paid_cashfree';
+        return;
+      }
+
+      const nextVia =
+        freshCf?.verified_via && freshCf.verified_via !== via ? 'both' : via;
+
+      if (freshCf?.status !== 'PAID') {
+        await tx.run(
+          `UPDATE cashfree_payments
+           SET status = 'PAID', cf_payment_id = ?, bank_reference = ?, payment_group = ?,
+               payment_message = ?, verified_via = ?, raw_payment_response = ?,
+               paid_at = datetime('now'), updated_at = datetime('now')
+           WHERE id = ?`,
+          cfPaymentId,
+          bankRef,
+          payGroup,
+          payMsg,
+          nextVia,
+          JSON.stringify(matchedSuccess),
+          cfRow.id
+        );
+      } else if (freshCf.verified_via !== nextVia) {
+        await tx.run(
+          `UPDATE cashfree_payments SET verified_via = ?, updated_at = datetime('now') WHERE id = ?`,
+          nextVia,
+          cfRow.id
+        );
+      }
+
+      if (freshOrder.payment_status !== 'paid_cashfree') {
+        await tx.run(
+          `UPDATE customer_orders
+           SET payment_status = 'paid_cashfree', payment_method = 'cashfree_upi', updated_at = datetime('now')
+           WHERE id = ? AND payment_status = 'pending_payment'`,
+          order.id
+        );
+      }
+      const afterOrder = await tx.get('SELECT payment_status FROM customer_orders WHERE id = ?', order.id);
+      finalOrderPaymentStatus = afterOrder?.payment_status || 'paid_cashfree';
+      settled = finalOrderPaymentStatus === 'paid_cashfree';
+    });
+
+    const updated = await db.get('SELECT * FROM cashfree_payments WHERE id = ?', cfRow.id);
+    if (settled) {
+      void whatsappService.enqueueOrderNotification(order.id, 'payment_confirmation').catch(() => {});
+    }
+    return { settled, payment: updated, order_payment_status: finalOrderPaymentStatus };
+  }
+
+  // Not yet paid: inspect latest failed/pending attempt if any
+  const latest = paymentsList[0] || null;
+  if (latest) {
+    const cfStatus = String(latest.payment_status || '').toUpperCase();
+    const mappedStatus =
+      cfStatus === 'FAILED' || cfStatus === 'USER_DROPPED' || cfStatus === 'CANCELLED'
+        ? 'FAILED'
+        : cfStatus === 'PENDING'
+          ? 'PENDING'
+          : cfRow.status;
+    await db.run(
+      `UPDATE cashfree_payments
+       SET status = ?, cf_payment_id = COALESCE(?, cf_payment_id), payment_message = ?,
+           raw_payment_response = ?, updated_at = datetime('now')
+       WHERE id = ? AND status != 'PAID'`,
+      mappedStatus,
+      latest.cf_payment_id ? String(latest.cf_payment_id) : null,
+      latest.payment_message ? String(latest.payment_message) : null,
+      JSON.stringify(latest),
+      cfRow.id
+    );
+    if (mappedStatus === 'FAILED' && cfRow.status !== 'FAILED') {
+      void whatsappService.enqueueOrderNotification(order.id, 'payment_failed').catch(() => {});
+    }
+  }
+  const updated = await db.get('SELECT * FROM cashfree_payments WHERE id = ?', cfRow.id);
+  return { settled: false, payment: updated, order_payment_status: order.payment_status };
+}
 
 // Mount Better Auth before express.json() so it handles its own raw body parsing
 app.all(/^\/api\/auth\/better(\/.*)?$/, (req, res) => betterAuthHandler(req, res));
 
-app.use(express.json({ limit: '8mb' }));
+app.use(
+  express.json({
+    limit: '20mb',
+    verify: (req, _res, buf) => {
+      req.rawBody = buf.toString('utf8');
+    },
+  })
+);
 app.use('/uploads', express.static(UPLOADS_DIR));
 
 app.use(async (req, res, next) => {
@@ -842,6 +1017,7 @@ app.use(async (req, res, next) => {
       }
       const result = await betterAuthInstance.api.signUpEmail({
         body: { name, email, password, mobile: mobile || undefined },
+        headers: fromNodeHeaders(req.headers),
         asResponse: true,
       });
       const setCookie = result.headers.getSetCookie?.() || [];
@@ -864,6 +1040,7 @@ app.use(async (req, res, next) => {
       }
       const result = await betterAuthInstance.api.signInEmail({
         body: { email, password },
+        headers: fromNodeHeaders(req.headers),
         asResponse: true,
       });
       const setCookie = result.headers.getSetCookie?.() || [];
@@ -880,7 +1057,7 @@ app.use(async (req, res, next) => {
 
     if (pathname === '/api/customer/auth/logout' && method === 'POST') {
       const result = await betterAuthInstance.api.signOut({
-        headers: req.headers,
+        headers: fromNodeHeaders(req.headers),
         asResponse: true,
       });
       const setCookie = result.headers.getSetCookie?.() || [];
@@ -903,6 +1080,7 @@ app.use(async (req, res, next) => {
            ORDER BY created_at DESC`, todayIst, todayIst))
         .map(normalizePromo);
       const holidays = (await db.all('SELECT * FROM store_holidays ORDER BY holiday_date ASC')).map(normalizeHoliday);
+      const cfCfg = getCashfreeConfig();
 
       return sendJson(res, 200, {
         settings,
@@ -911,6 +1089,8 @@ app.use(async (req, res, next) => {
         products,
         promotions,
         holidays,
+        cashfree_enabled: cfCfg.configured,
+        cashfree_mode: cfCfg.mode,
       });
     }
 
@@ -1069,6 +1249,13 @@ app.use(async (req, res, next) => {
       const referralCode = String(body.referral_code || '').trim();
       const birthdayMmdd = /^\d{2}-\d{2}$/.test(String(body.birthday_mmdd || '')) ? String(body.birthday_mmdd) : null;
       const requestedPoints = Math.max(0, Math.floor(Number(body.loyalty_points_to_redeem || 0)));
+      const rawPaymentMethod = body.payment_method === undefined || body.payment_method === null || body.payment_method === ''
+        ? 'pay_at_store'
+        : String(body.payment_method).trim();
+      if (rawPaymentMethod !== 'pay_at_store' && rawPaymentMethod !== 'cashfree_upi') {
+        return sendJson(res, 400, { error: 'Invalid or retired payment method. Please select Cashfree Online Payment or Pay at Store.' });
+      }
+      const paymentMethod = rawPaymentMethod;
       const items = Array.isArray(body.items) ? body.items : [];
 
       if (idempotencyKey) {
@@ -1085,9 +1272,21 @@ app.use(async (req, res, next) => {
             total_amount: dupOrder.total_amount,
             pickup_date: dupOrder.pickup_date,
             pickup_slot_label: dupOrder.pickup_slot_label,
+            payment_method: dupOrder.payment_method || 'pay_at_store',
             customer_token: signToken({ type: 'customer', mobile: dupOrder.customer_mobile, exp: Date.now() + 86400000 }),
+            payment_token: signToken({
+              type: 'upi_payment',
+              order_id: dupOrder.id,
+              order_number: dupOrder.order_number,
+              mobile: dupOrder.customer_mobile,
+              exp: Date.now() + 86400000,
+            }),
           });
         }
+      }
+
+      if (paymentMethod === 'cashfree_upi' && !isCashfreeConfigured()) {
+        return sendJson(res, 400, { error: 'Cashfree online payment is not currently configured.' });
       }
 
       if (customerName.length < 2) return sendJson(res, 400, { error: 'Please enter your full name.' });
@@ -1175,12 +1374,12 @@ app.use(async (req, res, next) => {
               subtotal, total_amount, promo_code, promotion_id, promo_discount,
               loyalty_points_used, loyalty_discount, loyalty_points_earned, idempotency_key,
               payment_method, payment_status, order_status, preferred_language, whatsapp_consent
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pay_at_store', 'pending_payment', 'new_order', ?, ?)`, orderId, orderNumber, customerName, cleanMobile, orderNotes,
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_payment', 'new_order', ?, ?)`, orderId, orderNumber, customerName, cleanMobile, orderNotes,
             pickupDate, slot.id, slot.label, subtotal, finalTotal,
             evalRes.primary_promotion?.code || couponCode || null,
             evalRes.primary_promotion?.id || null,
             promoDiscount, loyaltyPointsUsed, loyaltyDiscount, loyaltyPointsEarned, idempotencyKey,
-            preferredLanguage, whatsappConsent);
+            paymentMethod, preferredLanguage, whatsappConsent);
 
           for (const ap of evalRes.applied_promotions) {
             await tx.run(`INSERT INTO promotion_redemptions (id, promotion_id, order_id, customer_mobile, discount_amount)
@@ -1292,6 +1491,13 @@ app.use(async (req, res, next) => {
       }
 
       const customerToken = signToken({ type: 'customer', mobile: cleanMobile, exp: Date.now() + 86400000 });
+      const paymentToken = signToken({
+        type: 'upi_payment',
+        order_id: orderId,
+        order_number: orderNumber,
+        mobile: cleanMobile,
+        exp: Date.now() + 86400000,
+      });
       return sendJson(res, 201, {
         order_id: orderId,
         order_number: orderNumber,
@@ -1303,11 +1509,285 @@ app.use(async (req, res, next) => {
         total_amount: finalTotal,
         pickup_date: pickupDate,
         pickup_slot_label: slotLabel,
+        payment_method: paymentMethod,
         customer_token: customerToken,
+        payment_token: paymentToken,
         whatsapp_notification: notifResult
           ? { status: notifResult.status, error_message: notifResult.error_message, message_preview: notifResult.message_preview }
           : { status: 'skipped' },
       });
+    }
+
+    // Legacy manual UPI QR & UTR endpoints are retired (410 Gone)
+    if (pathname === '/api/upi-payments/initiate' || pathname.startsWith('/api/upi-payments/')) {
+      return sendJson(res, 410, {
+        error: 'Manual UPI QR payments have been retired. Please use Cashfree Online Payment or Pay at Store.',
+      });
+    }
+
+    // Cashfree Payment Endpoints
+    if (pathname === '/api/cashfree/create-order' && method === 'POST') {
+      if (!limitUpiAction(req, res)) return;
+      const cfCfg = getCashfreeConfig();
+      if (!cfCfg.configured) {
+        return sendJson(res, 400, { error: 'Cashfree online payment is not configured.' });
+      }
+      const body = await readBody(req);
+      const orderNumber = String(body.order_number || '').trim().toUpperCase();
+      const retry = Boolean(body.retry);
+      if (!orderNumber) return sendJson(res, 400, { error: 'order_number is required.' });
+
+      const order = await db.get('SELECT * FROM customer_orders WHERE order_number = ?', orderNumber);
+      if (!order) return sendJson(res, 404, { error: 'Order not found.' });
+      if (!(await authorizeCustomerOrderAccess(req, order, url))) {
+        return sendJson(res, 401, { error: 'Unauthorized to access payment for this order.' });
+      }
+      if (order.order_status === 'cancelled') {
+        return sendJson(res, 400, { error: 'Cannot pay for a cancelled order.' });
+      }
+      if (
+        ['paid_cashfree', 'paid_upi', 'paid_at_store', 'refunded'].includes(order.payment_status)
+      ) {
+        return sendJson(res, 409, { error: 'Payment for this order is already completed.' });
+      }
+      const existingPaidCf = await db.get(
+        `SELECT id FROM cashfree_payments WHERE order_id = ? AND status = 'PAID' LIMIT 1`,
+        order.id
+      );
+      const existingPaidUpi = await db.get(
+        `SELECT id FROM upi_payment_attempts WHERE order_id = ? AND status = 'PAID' LIMIT 1`,
+        order.id
+      );
+      if (existingPaidCf || existingPaidUpi) {
+        return sendJson(res, 409, { error: 'Payment for this order is already completed.' });
+      }
+
+      const activeCf = await db.get(
+        `SELECT * FROM cashfree_payments WHERE order_id = ? AND status IN ('CREATED', 'PENDING') ORDER BY created_at DESC LIMIT 1`,
+        order.id
+      );
+
+      if (activeCf && !retry) {
+        const expMs = activeCf.expires_at ? Date.parse(activeCf.expires_at) : NaN;
+        const isExpired = Number.isFinite(expMs) && Date.now() >= expMs;
+        if (!isExpired) {
+          return sendJson(res, 200, {
+            payment: sanitizeCashfreePaymentForCustomer(activeCf),
+            payment_session_id: activeCf.payment_session_id,
+            merchant_order_id: activeCf.merchant_order_id,
+            cashfree_mode: cfCfg.mode,
+          });
+        }
+        await db.run(
+          `UPDATE cashfree_payments SET status = 'EXPIRED', updated_at = datetime('now') WHERE id = ? AND status IN ('CREATED', 'PENDING')`,
+          activeCf.id
+        );
+      }
+
+      if (activeCf && retry) {
+        const priorCheck = await verifyAndSettleCashfreeOrder({ order, cfRow: activeCf, via: 'api' });
+        if (priorCheck.settled) {
+          return sendJson(res, 409, {
+            error: 'Payment for this order has already been completed.',
+            settled: true,
+            payment: sanitizeCashfreePaymentForCustomer(priorCheck.payment),
+          });
+        }
+      }
+
+      const priorCountRow = await db.get('SELECT COUNT(*) AS cnt FROM cashfree_payments WHERE order_id = ?', order.id);
+      const attemptNum = Number(priorCountRow?.cnt || 0) + 1;
+      const suffix = crypto.randomUUID().slice(0, 6).toUpperCase();
+      const merchantOrderId = `${order.order_number}-CF-${attemptNum}-${suffix}`;
+
+      const reqOrigin = String(req.headers.origin || process.env.BETTER_AUTH_URL || `http://${req.headers.host || 'localhost:5173'}`).replace(/\/$/, '');
+      const returnUrl = `${reqOrigin}/pay/cashfree/return?order_number=${encodeURIComponent(order.order_number)}&cf_order_id={order_id}`;
+
+      let customerEmail = '';
+      if (order.customer_user_id) {
+        const regUser = await db.get('SELECT email FROM "user" WHERE id = ?', order.customer_user_id).catch(() => null);
+        if (regUser?.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(regUser.email))) {
+          customerEmail = String(regUser.email).trim();
+        }
+      }
+      if (!customerEmail && body.customer_email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(body.customer_email))) {
+        customerEmail = String(body.customer_email).trim();
+      }
+
+      const orderPayload = {
+        order_id: merchantOrderId,
+        order_amount: Number(Number(order.total_amount).toFixed(2)),
+        order_currency: 'INR',
+        customer_details: {
+          customer_id: order.customer_user_id ? `user_${order.customer_user_id}` : `cust_${order.customer_mobile}`,
+          customer_name: order.customer_name,
+          customer_phone: order.customer_mobile,
+          ...(customerEmail ? { customer_email: customerEmail } : {}),
+        },
+        order_meta: {
+          return_url: returnUrl,
+        },
+      };
+
+      const cfResponse = await callCashfreeApi('/orders', {
+        method: 'POST',
+        body: orderPayload,
+      });
+
+      if (!cfResponse?.payment_session_id) {
+        return sendJson(res, 502, { error: 'Cashfree did not return a payment_session_id.' });
+      }
+
+      const expiresAt = cfResponse.order_expiry_time
+        ? String(cfResponse.order_expiry_time)
+        : new Date(Date.now() + 30 * 60 * 1000).toISOString();
+
+      const cfRowId = crypto.randomUUID();
+      await db.transaction(async (tx) => {
+        const freshOrd = await tx.get('SELECT payment_status FROM customer_orders WHERE id = ?', order.id);
+        if (['paid_cashfree', 'paid_upi', 'paid_at_store', 'refunded'].includes(freshOrd?.payment_status)) {
+          throw new Error('Order payment already completed.');
+        }
+        await tx.run(
+          `UPDATE cashfree_payments SET status = 'EXPIRED', updated_at = datetime('now') WHERE order_id = ? AND status IN ('CREATED', 'PENDING')`,
+          order.id
+        );
+        await tx.run(
+          `INSERT INTO cashfree_payments (
+            id, order_id, order_number, cf_order_id, merchant_order_id, payment_session_id,
+            amount, currency, status, expires_at, raw_order_response
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'INR', 'CREATED', ?, ?)`,
+          cfRowId,
+          order.id,
+          order.order_number,
+          cfResponse.cf_order_id ? String(cfResponse.cf_order_id) : null,
+          merchantOrderId,
+          String(cfResponse.payment_session_id),
+          Number(Number(order.total_amount).toFixed(2)),
+          expiresAt,
+          JSON.stringify(cfResponse)
+        );
+      });
+
+      const saved = await db.get('SELECT * FROM cashfree_payments WHERE id = ?', cfRowId);
+      return sendJson(res, 201, {
+        payment: sanitizeCashfreePaymentForCustomer(saved),
+        payment_session_id: saved.payment_session_id,
+        merchant_order_id: saved.merchant_order_id,
+        cashfree_mode: cfCfg.mode,
+      });
+    }
+
+    if (pathname.startsWith('/api/cashfree/verify/') && method === 'GET') {
+      if (!limitUpiAction(req, res)) return;
+      const orderNumber = decodeURIComponent(pathname.split('/').pop() || '').trim().toUpperCase();
+      if (!orderNumber) return sendJson(res, 400, { error: 'Invalid order number.' });
+
+      const order = await db.get('SELECT * FROM customer_orders WHERE order_number = ?', orderNumber);
+      if (!order) return sendJson(res, 404, { error: 'Order not found.' });
+      if (!(await authorizeCustomerOrderAccess(req, order, url))) {
+        return sendJson(res, 401, { error: 'Unauthorized to verify payment for this order.' });
+      }
+
+      const latestCf = await db.get(
+        `SELECT * FROM cashfree_payments
+         WHERE order_id = ?
+         ORDER BY CASE WHEN status = 'PAID' THEN 0 WHEN status IN ('CREATED', 'PENDING') THEN 1 ELSE 2 END ASC,
+                  created_at DESC
+         LIMIT 1`,
+        order.id
+      );
+      if (!latestCf) {
+        return sendJson(res, 404, { error: 'No Cashfree payment session found for this order.' });
+      }
+
+      if (latestCf.status === 'PAID' && order.payment_status === 'paid_cashfree') {
+        return sendJson(res, 200, {
+          settled: true,
+          payment: sanitizeCashfreePaymentForCustomer(latestCf),
+          order_payment_status: order.payment_status,
+          order_total: order.total_amount,
+        });
+      }
+
+      const result = await verifyAndSettleCashfreeOrder({ order, cfRow: latestCf, via: 'api' });
+      return sendJson(res, 200, {
+        settled: result.settled,
+        payment: sanitizeCashfreePaymentForCustomer(result.payment),
+        order_payment_status: result.order_payment_status,
+        order_total: order.total_amount,
+      });
+    }
+
+    if (pathname === '/api/cashfree/webhook' && method === 'POST') {
+      if (!verifyCashfreeWebhookSignature(req)) {
+        return sendJson(res, 401, { error: 'Invalid Cashfree webhook signature.' });
+      }
+      const tsHeader = String(req.headers['x-webhook-timestamp'] || '').trim();
+      const rawBody = typeof req.rawBody === 'string' ? req.rawBody : '';
+      const eventKey = crypto.createHash('sha256').update(`${tsHeader}|${rawBody}`).digest('hex');
+
+      const body = await readBody(req);
+      const eventType = String(body?.type || '').trim();
+      const merchantOrderId = String(body?.data?.order?.order_id || '').trim();
+      const cfPaymentId = body?.data?.payment?.cf_payment_id ? String(body.data.payment.cf_payment_id) : null;
+
+      // Atomically claim the webhook event key before processing
+      const claimRes = await db.run(
+        `INSERT INTO cashfree_webhook_events (event_key, event_type, merchant_order_id, cf_payment_id)
+         VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+        eventKey,
+        eventType || null,
+        merchantOrderId || null,
+        cfPaymentId
+      );
+      const claimedRows = Number(claimRes?.changes ?? claimRes?.rowCount ?? 0);
+      if (claimedRows === 0) {
+        return sendJson(res, 200, { ok: true, idempotent: true });
+      }
+
+      try {
+        if (merchantOrderId) {
+          const cfRow = await db.get('SELECT * FROM cashfree_payments WHERE merchant_order_id = ?', merchantOrderId);
+          if (cfRow) {
+            const order = await db.get('SELECT * FROM customer_orders WHERE id = ?', cfRow.order_id);
+            if (order) {
+              await verifyAndSettleCashfreeOrder({ order, cfRow, via: 'webhook' });
+            }
+          }
+        }
+        return sendJson(res, 200, { ok: true, idempotent: false });
+      } catch (whErr) {
+        // Release claim on transient failure so Cashfree can legitimately retry
+        await db.run('DELETE FROM cashfree_webhook_events WHERE event_key = ?', eventKey).catch(() => {});
+        return sendJson(res, 500, { error: whErr?.message || 'Temporary error processing Cashfree webhook.' });
+      }
+    }
+
+    // Meta WhatsApp Cloud API Webhook Verification & Delivery Status Callbacks
+    if (pathname === '/api/whatsapp/webhook' && method === 'GET') {
+      const mode = url.searchParams.get('hub.mode');
+      const token = url.searchParams.get('hub.verify_token');
+      const challenge = url.searchParams.get('hub.challenge');
+      const expectedVerifyToken = String(process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN || '').trim();
+      if (mode === 'subscribe' && expectedVerifyToken && token === expectedVerifyToken && challenge !== null) {
+        res.status(200).type('text/plain').send(challenge);
+        return;
+      }
+      return sendJson(res, 403, { error: 'WhatsApp webhook verification failed.' });
+    }
+
+    if (pathname === '/api/whatsapp/webhook' && method === 'POST') {
+      if (!whatsappService.verifyWebhookSignature(req)) {
+        return sendJson(res, 401, { error: 'Invalid Meta WhatsApp webhook signature.' });
+      }
+      const body = await readBody(req);
+      try {
+        const result = await whatsappService.processMetaWebhookPayload(body, req.rawBody);
+        return sendJson(res, 200, result);
+      } catch (waErr) {
+        return sendJson(res, 500, { error: waErr?.message || 'Failed to process WhatsApp webhook.' });
+      }
     }
 
     // Track single order with verified (order_number, customer_mobile)
@@ -1324,6 +1804,18 @@ app.use(async (req, res, next) => {
         return sendJson(res, 404, { error: 'No matching order found for that Order ID and mobile number.' });
       }
       const [hydrated] = await attachItemsToOrders([order], false);
+      const latestCf = await db.get(
+        `SELECT status, cf_payment_id, cf_order_id, payment_group FROM cashfree_payments
+         WHERE order_id = ?
+         ORDER BY CASE WHEN status = 'PAID' THEN 0 WHEN status IN ('CREATED', 'PENDING') THEN 1 ELSE 2 END ASC,
+                  created_at DESC
+         LIMIT 1`,
+        order.id
+      );
+      hydrated.latest_cashfree_status = latestCf?.status || null;
+      hydrated.latest_cashfree_payment_id = latestCf?.cf_payment_id || null;
+      hydrated.latest_cashfree_order_id = latestCf?.cf_order_id || null;
+      hydrated.latest_cashfree_payment_group = latestCf?.payment_group || null;
       const customerToken = signToken({ type: 'customer', mobile: cleanMobile, exp: Date.now() + 86400000 });
       return sendJson(res, 200, { order: hydrated, customer_token: customerToken });
     }
@@ -1353,6 +1845,20 @@ app.use(async (req, res, next) => {
 
       const ordersRaw = (await db.all('SELECT * FROM customer_orders WHERE customer_mobile = ? ORDER BY created_at DESC LIMIT 30', verifiedMobile));
       const orders = await attachItemsToOrders(ordersRaw, false);
+      for (const ord of orders) {
+        const latestCf = await db.get(
+          `SELECT status, cf_payment_id, cf_order_id, payment_group FROM cashfree_payments
+           WHERE order_id = ?
+           ORDER BY CASE WHEN status = 'PAID' THEN 0 WHEN status IN ('CREATED', 'PENDING') THEN 1 ELSE 2 END ASC,
+                    created_at DESC
+           LIMIT 1`,
+          ord.id
+        );
+        ord.latest_cashfree_status = latestCf?.status || null;
+        ord.latest_cashfree_payment_id = latestCf?.cf_payment_id || null;
+        ord.latest_cashfree_order_id = latestCf?.cf_order_id || null;
+        ord.latest_cashfree_payment_group = latestCf?.payment_group || null;
+      }
       const loyalty = (await db.get('SELECT * FROM loyalty_accounts WHERE customer_mobile = ?', verifiedMobile)) || null;
       const loyaltyTransactions = loyalty
         ? (await db.all('SELECT * FROM loyalty_transactions WHERE account_id = ? ORDER BY created_at DESC LIMIT 25', loyalty.id))
@@ -1515,6 +2021,16 @@ app.use(async (req, res, next) => {
              LEFT JOIN product_variants pv ON pv.id = sa.variant_id
              ORDER BY sa.created_at DESC LIMIT 100`));
         const broadcastNotifications = (await db.all('SELECT * FROM whatsapp_notifications WHERE order_id IS NULL ORDER BY created_at DESC LIMIT 100'));
+        const upiAccounts = (await db.all('SELECT * FROM upi_payment_accounts ORDER BY is_active DESC, created_at DESC'))
+          .map((a) => ({ ...a, is_active: Boolean(a.is_active) }));
+        const upiAttempts = await db.all('SELECT * FROM upi_payment_attempts ORDER BY created_at DESC LIMIT 100');
+        const cashfreePayments = await db.all(
+          `SELECT id, order_id, order_number, cf_order_id, merchant_order_id, payment_session_id,
+                  amount, currency, status, cf_payment_id, bank_reference, payment_group,
+                  payment_message, verified_via, expires_at, paid_at, created_at, updated_at
+           FROM cashfree_payments ORDER BY created_at DESC LIMIT 200`
+        );
+        const cfCfg = getCashfreeConfig();
 
         return sendJson(res, 200, {
           settings,
@@ -1535,7 +2051,33 @@ app.use(async (req, res, next) => {
           feedback,
           stockAlerts,
           broadcastNotifications,
+          upiAccounts,
+          upiAttempts,
+          cashfreePayments,
+          cashfreeConfigured: cfCfg.configured,
+          cashfreeMode: cfCfg.mode,
           whatsappConfigured: Boolean(process.env.WHATSAPP_ACCESS_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID),
+        });
+      }
+
+      // Admin UPI Payment Settings & Account Migration Audit
+      if (pathname === '/api/admin/payment-settings' && method === 'GET') {
+        const accounts = (await db.all('SELECT * FROM upi_payment_accounts ORDER BY is_active DESC, created_at DESC'))
+          .map((a) => ({ ...a, is_active: Boolean(a.is_active) }));
+        const activeAccount = accounts.find((a) => a.is_active) || null;
+        const attempts = await db.all('SELECT * FROM upi_payment_attempts ORDER BY created_at DESC LIMIT 100');
+        return sendJson(res, 200, { activeAccount, accounts, attempts });
+      }
+
+      if (pathname === '/api/admin/payment-settings/upi' && method === 'POST') {
+        return sendJson(res, 410, {
+          error: 'Manual UPI payment configuration has been retired. Configure Cashfree environment variables on the server.',
+        });
+      }
+
+      if (pathname.match(/^\/api\/admin\/upi-payments\/[^/]+\/verify$/) && method === 'POST') {
+        return sendJson(res, 410, {
+          error: 'Manual UPI payment verification has been retired. Cashfree payments are verified automatically.',
         });
       }
 
@@ -1886,6 +2428,155 @@ app.use(async (req, res, next) => {
         return sendJson(res, 200, { ok: true, created: createdCount, updated: updatedCount });
       }
 
+      // Simple 4-Column CSV + ZIP Batch Product Import (with Cloudinary upload & duplicate protection)
+      if (pathname === '/api/admin/products/simple-bulk-import' && method === 'POST') {
+        const body = await readBody(req);
+        const rows = Array.isArray(body.rows) ? body.rows : [];
+        if (!rows.length) {
+          return sendJson(res, 400, { error: 'No product rows supplied in batch.' });
+        }
+        if (rows.length > 10) {
+          return sendJson(res, 400, { error: 'Batch size exceeds maximum of 10 rows per request.' });
+        }
+
+        const { date: todayIst } = getIstNow();
+        const defaultStart = todayIst;
+        const defaultExpiry = addDaysToIso(todayIst, 30);
+        const defaultCat = await db.get('SELECT id FROM categories WHERE is_active = 1 ORDER BY display_order ASC, name ASC LIMIT 1');
+        const defaultCategoryId = defaultCat?.id || null;
+
+        const succeeded = [];
+        const failed = [];
+        const safeFilenameRe = /^[a-zA-Z0-9._ -]+\.(png|jpe?g|webp|gif|avif)$/i;
+
+        for (const row of rows) {
+          const rowNumber = Number(row.rowNumber || 0);
+          const imageFilename = String(row.image_filename || '').trim();
+          const productName = String(row.product_name || '').trim();
+          const mrp = Number(row.mrp);
+          const offerPrice = Number(row.offer_price);
+          const imageDataUrl = String(row.image_data_url || '');
+
+          const failRow = (error) => {
+            failed.push({
+              rowNumber,
+              image_filename: imageFilename,
+              product_name: productName,
+              mrp: row.mrp ?? '',
+              offer_price: row.offer_price ?? '',
+              error,
+            });
+          };
+
+          if (!productName) {
+            failRow('Missing product_name');
+            continue;
+          }
+          if (!Number.isFinite(mrp) || mrp <= 0) {
+            failRow('Invalid MRP (must be > 0)');
+            continue;
+          }
+          if (!Number.isFinite(offerPrice) || offerPrice <= 0 || offerPrice > mrp) {
+            failRow('Invalid offer_price (must be > 0 and <= MRP)');
+            continue;
+          }
+          if (!imageFilename || imageFilename.includes('..') || imageFilename.includes('/') || imageFilename.includes('\\') || !safeFilenameRe.test(imageFilename)) {
+            failRow('Unsafe or unsupported image_filename');
+            continue;
+          }
+          if (!imageDataUrl) {
+            failRow(`Missing image data for ${imageFilename}`);
+            continue;
+          }
+
+          try {
+            validateImageDataUrl(imageDataUrl);
+          } catch (err) {
+            failRow(err?.message || 'Invalid image file');
+            continue;
+          }
+
+          const existing = await db.get('SELECT id FROM products WHERE lower(name) = lower(?) LIMIT 1', productName);
+          if (existing) {
+            failRow('Duplicate product already exists');
+            continue;
+          }
+
+          let uploaded = null;
+          try {
+            if (isCloudinaryConfigured()) {
+              uploaded = await uploadImageToCloudinary(imageDataUrl, { folder: 'poonthalir/products' });
+            } else {
+              const parsed = validateImageDataUrl(imageDataUrl);
+              const fname = `${crypto.randomUUID()}${parsed.ext}`;
+              fs.writeFileSync(path.join(UPLOADS_DIR, fname), parsed.buffer);
+              uploaded = { url: `/uploads/${fname}`, publicId: null };
+            }
+
+            const discountPercentage = Math.round(((mrp - offerPrice) / mrp) * 100);
+            const productId = crypto.randomUUID();
+            const defaultStock = 50;
+
+            await db.transaction(async (tx) => {
+              await tx.run(
+                `INSERT INTO products (
+                  id, name, brand, category_id, quantity_label, unit, stock_quantity, low_stock_threshold,
+                  description, image_url, original_price, offer_price, discount_percentage,
+                  offer_start_date, offer_expiry_date, deal_tag, is_published, is_featured, has_variants
+                ) VALUES (?, ?, 'Poonthalir Select', ?, '1 PACKET', 'PACKET', ?, 10, '', ?, ?, ?, ?, ?, ?, 'monthly_offer', 1, 0, 0)`,
+                productId,
+                productName,
+                defaultCategoryId,
+                defaultStock,
+                uploaded.url,
+                mrp,
+                offerPrice,
+                discountPercentage,
+                defaultStart,
+                defaultExpiry
+              );
+              await recordStockMovement(
+                {
+                  productId,
+                  movementType: 'csv_import',
+                  quantityDelta: defaultStock,
+                  stockAfter: defaultStock,
+                  reason: 'Simple CSV+ZIP bulk import',
+                  adminEmail: admin.email,
+                },
+                tx
+              );
+              await recordProductActivity(
+                {
+                  productId,
+                  action: 'created',
+                  summary: `Bulk imported ${productName} (${imageFilename})`,
+                  adminEmail: admin.email,
+                },
+                tx
+              );
+            });
+
+            succeeded.push({
+              rowNumber,
+              id: productId,
+              product_name: productName,
+              image_url: uploaded.url,
+              mrp,
+              offer_price: offerPrice,
+              discount_percentage: discountPercentage,
+            });
+          } catch (err) {
+            if (uploaded?.publicId) {
+              await deleteCloudinaryImage(uploaded.publicId);
+            }
+            failRow(err?.message || 'Failed to import product');
+          }
+        }
+
+        return sendJson(res, 200, { ok: true, succeeded, failed });
+      }
+
       // Products CRUD (with cost_price, sku, barcode, expiry_date, supplier_id, activity log)
       if (pathname === '/api/admin/products' && method === 'POST') {
         const body = await readBody(req);
@@ -2034,6 +2725,378 @@ app.use(async (req, res, next) => {
         return sendJson(res, 200, { notification });
       }
 
+      // ========================================================================
+      // ADMIN WHATSAPP BUSINESS MANAGEMENT APIs
+      // ========================================================================
+      if (pathname === '/api/admin/whatsapp/overview' && method === 'GET') {
+        const statusFilter = String(url.searchParams.get('status') || '').trim();
+        const eventFilter = String(url.searchParams.get('event_type') || '').trim();
+        const langFilter = String(url.searchParams.get('language') || '').trim();
+        const searchFilter = String(url.searchParams.get('search') || '').trim();
+
+        const [settings, storeWaRow, senderRows, templates, auditLogs] = await Promise.all([
+          db.get('SELECT * FROM whatsapp_notification_settings WHERE id = 1'),
+          db.get('SELECT whatsapp_notifications_enabled FROM store_settings WHERE id = 1'),
+          db.all('SELECT * FROM whatsapp_senders ORDER BY is_active DESC, is_default DESC, created_at ASC'),
+          db.all('SELECT * FROM whatsapp_templates ORDER BY event_type ASC, language ASC'),
+          db.all('SELECT * FROM whatsapp_audit_logs ORDER BY created_at DESC LIMIT 50'),
+        ]);
+
+        const where = [];
+        const params = [];
+        if (statusFilter && statusFilter !== 'all') {
+          where.push('w.status = ?');
+          params.push(statusFilter);
+        }
+        if (eventFilter && eventFilter !== 'all') {
+          where.push('w.event_type = ?');
+          params.push(eventFilter);
+        }
+        if (langFilter && langFilter !== 'all') {
+          where.push('w.language = ?');
+          params.push(langFilter);
+        }
+        if (searchFilter) {
+          where.push('(w.recipient_mobile LIKE ? OR COALESCE(o.order_number, \'\') LIKE ? OR COALESCE(o.customer_name, \'\') LIKE ?)');
+          const like = `%${searchFilter}%`;
+          params.push(like, like, like);
+        }
+        const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+        const notifications = await db.all(
+          `SELECT w.*, o.order_number, o.customer_name
+           FROM whatsapp_notifications w
+           LEFT JOIN customer_orders o ON o.id = w.order_id
+           ${whereSql}
+           ORDER BY w.updated_at DESC, w.created_at DESC
+           LIMIT 100`,
+          ...params
+        );
+
+        const senders = senderRows.map((s) => whatsappService.sanitizeSenderForAdmin(s));
+        const activeSender = senders.find((s) => s.is_active && s.is_enabled) || null;
+
+        return sendJson(res, 200, {
+          settings: settings
+            ? { ...settings, is_enabled: Boolean(storeWaRow?.whatsapp_notifications_enabled ?? 1) }
+            : null,
+          senders,
+          active_sender: activeSender,
+          templates,
+          notifications,
+          audit_logs: auditLogs,
+          env_status: {
+            has_access_token: Boolean(String(process.env.WHATSAPP_ACCESS_TOKEN || '').trim()),
+            has_phone_number_id: Boolean(String(process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim()),
+            has_waba_id: Boolean(String(process.env.WHATSAPP_BUSINESS_ACCOUNT_ID || '').trim()),
+            has_webhook_verify_token: Boolean(String(process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN || '').trim()),
+            has_app_secret: Boolean(String(process.env.WHATSAPP_APP_SECRET || '').trim()),
+            api_version: String(process.env.WHATSAPP_API_VERSION || 'v21.0').trim(),
+            webhook_path: '/api/whatsapp/webhook',
+          },
+        });
+      }
+
+      if (pathname === '/api/admin/whatsapp/test-connection' && method === 'POST') {
+        const body = await readBody(req);
+        const result = await whatsappService.testSenderConnection(body?.sender_id ? String(body.sender_id) : null);
+        await whatsappService.recordAudit({
+          admin,
+          action: 'test_connection',
+          targetId: body?.sender_id ? String(body.sender_id) : result?.sender?.id || null,
+          details: { status: result.connection_status, ok: result.ok, error: result.error || null },
+        });
+        return sendJson(res, 200, result);
+      }
+
+      if (pathname === '/api/admin/whatsapp/senders' && method === 'POST') {
+        if (admin.role !== 'super_admin') {
+          return sendJson(res, 403, { error: 'Only Super Admins can create WhatsApp sender profiles.' });
+        }
+        const body = await readBody(req);
+        const displayName = String(body.display_name || '').trim();
+        const rawPhone = String(body.phone_number || '').trim();
+        const phoneNumberId = String(body.phone_number_id || '').trim();
+        const wabaId = String(body.waba_id || '').trim();
+        const apiVersion = String(body.api_version || process.env.WHATSAPP_API_VERSION || 'v21.0').trim();
+        const tokenEnvKey = String(body.token_env_key || 'WHATSAPP_ACCESS_TOKEN').trim();
+        const wantActive = Boolean(body.is_active);
+        const wantDefault = Boolean(body.is_default);
+        const isEnabled = body.is_enabled === undefined ? true : Boolean(body.is_enabled);
+        const verificationStatus = ['pending', 'verified', 'invalid'].includes(body.verification_status)
+          ? body.verification_status
+          : 'pending';
+
+        const normalized = normalizeIndianE164(rawPhone);
+        if (!displayName || !normalized || !phoneNumberId) {
+          return sendJson(res, 400, {
+            error: 'Display name, valid Indian +91 mobile/business number, and Meta Phone Number ID are required.',
+          });
+        }
+        if (!/^[A-Z0-9_]+$/.test(tokenEnvKey)) {
+          return sendJson(res, 400, { error: 'token_env_key must be a valid uppercase environment variable name.' });
+        }
+        if (wantActive && (!isEnabled || verificationStatus === 'invalid')) {
+          return sendJson(res, 400, { error: 'Cannot activate a disabled or invalid WhatsApp sender profile.' });
+        }
+
+        const id = crypto.randomUUID();
+        await db.transaction(async (tx) => {
+          if (wantActive) {
+            await tx.run('UPDATE whatsapp_senders SET is_active = 0');
+          }
+          if (wantDefault) {
+            await tx.run('UPDATE whatsapp_senders SET is_default = 0');
+          }
+          await tx.run(
+            `INSERT INTO whatsapp_senders (
+               id, display_name, phone_number, phone_number_id, waba_id, api_version,
+               token_env_key, is_active, is_default, is_enabled, verification_status, connection_status
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'not_configured')`,
+            id,
+            displayName,
+            normalized.e164,
+            phoneNumberId,
+            wabaId || null,
+            apiVersion,
+            tokenEnvKey,
+            wantActive ? 1 : 0,
+            wantDefault ? 1 : 0,
+            isEnabled ? 1 : 0,
+            verificationStatus
+          );
+        });
+
+        await whatsappService.recordAudit({
+          admin,
+          action: 'create_sender',
+          targetId: id,
+          details: { display_name: displayName, phone_number: normalized.e164, is_active: wantActive },
+        });
+        const created = await db.get('SELECT * FROM whatsapp_senders WHERE id = ?', id);
+        return sendJson(res, 201, { sender: whatsappService.sanitizeSenderForAdmin(created) });
+      }
+
+      if (pathname.startsWith('/api/admin/whatsapp/senders/') && method === 'PATCH') {
+        if (admin.role !== 'super_admin') {
+          return sendJson(res, 403, { error: 'Only Super Admins can modify WhatsApp sender profiles.' });
+        }
+        const id = pathname.split('/').pop();
+        const existing = await db.get('SELECT * FROM whatsapp_senders WHERE id = ?', id);
+        if (!existing) return sendJson(res, 404, { error: 'WhatsApp sender profile not found.' });
+
+        const body = await readBody(req);
+        const displayName = body.display_name !== undefined ? String(body.display_name).trim() : existing.display_name;
+        const wabaId = body.waba_id !== undefined ? (String(body.waba_id || '').trim() || null) : existing.waba_id;
+        const apiVersion = body.api_version !== undefined ? String(body.api_version || 'v21.0').trim() : existing.api_version;
+        const nextEnabled = body.is_enabled !== undefined ? (body.is_enabled ? 1 : 0) : existing.is_enabled;
+        const nextVerification = ['pending', 'verified', 'invalid'].includes(body.verification_status)
+          ? body.verification_status
+          : existing.verification_status;
+        const wantActive = body.is_active !== undefined ? Boolean(body.is_active) : Boolean(existing.is_active);
+        const wantDefault = body.is_default !== undefined ? Boolean(body.is_default) : Boolean(existing.is_default);
+
+        if (wantActive && (!nextEnabled || nextVerification === 'invalid')) {
+          return sendJson(res, 400, { error: 'Cannot set a disabled or invalid sender as active.' });
+        }
+        if (wantActive && nextVerification !== 'verified') {
+          return sendJson(res, 400, { error: 'Sender must be verified with Meta Cloud API before setting it active.' });
+        }
+
+        await db.transaction(async (tx) => {
+          if (wantActive) {
+            await tx.run('UPDATE whatsapp_senders SET is_active = 0 WHERE id != ?', id);
+          }
+          if (wantDefault) {
+            await tx.run('UPDATE whatsapp_senders SET is_default = 0 WHERE id != ?', id);
+          }
+          await tx.run(
+            `UPDATE whatsapp_senders
+             SET display_name = ?, waba_id = ?, api_version = ?,
+                 is_enabled = ?, is_active = ?, is_default = ?, verification_status = ?,
+                 updated_at = datetime('now')
+             WHERE id = ?`,
+            displayName,
+            wabaId,
+            apiVersion,
+            nextEnabled,
+            nextEnabled && wantActive ? 1 : 0,
+            wantDefault ? 1 : 0,
+            nextVerification,
+            id
+          );
+        });
+
+        await whatsappService.recordAudit({
+          admin,
+          action: 'update_sender',
+          targetId: id,
+          details: { is_enabled: Boolean(nextEnabled), is_active: Boolean(nextEnabled && wantActive), verification_status: nextVerification },
+        });
+        const updated = await db.get('SELECT * FROM whatsapp_senders WHERE id = ?', id);
+        return sendJson(res, 200, { sender: whatsappService.sanitizeSenderForAdmin(updated) });
+      }
+
+      if (pathname === '/api/admin/whatsapp/settings' && method === 'PUT') {
+        if (admin.role !== 'super_admin') {
+          return sendJson(res, 403, { error: 'Only Super Admins can update WhatsApp notification settings.' });
+        }
+        const body = await readBody(req);
+        const cur = (await db.get('SELECT * FROM whatsapp_notification_settings WHERE id = 1')) || {};
+        const storeCur = (await db.get('SELECT whatsapp_notifications_enabled FROM store_settings WHERE id = 1')) || {};
+        const pickBool = (k, def = 1) => (body[k] !== undefined ? (body[k] ? 1 : 0) : cur[k] ?? def);
+        const defaultLang = ['en', 'ta', 'hi'].includes(body.default_language)
+          ? body.default_language
+          : cur.default_language || 'en';
+        const fallbackLang = ['en', 'ta', 'hi'].includes(body.fallback_language)
+          ? body.fallback_language
+          : cur.fallback_language || 'en';
+        const isEnabled =
+          body.is_enabled !== undefined ? (body.is_enabled ? 1 : 0) : Number(storeCur.whatsapp_notifications_enabled ?? 1);
+
+        await db.run(
+          `UPDATE whatsapp_notification_settings
+           SET default_language = ?, fallback_language = ?,
+               order_created_enabled = ?, payment_confirmation_enabled = ?, payment_failed_enabled = ?,
+               order_processing_enabled = ?, ready_for_pickup_enabled = ?,
+               out_for_delivery_enabled = ?, order_completed_enabled = ?, cancelled_enabled = ?,
+               refund_enabled = ?, updated_at = datetime('now')
+           WHERE id = 1`,
+          defaultLang,
+          fallbackLang,
+          pickBool('order_created_enabled', 1),
+          pickBool('payment_confirmation_enabled', 1),
+          pickBool('payment_failed_enabled', 1),
+          pickBool('order_processing_enabled', 1),
+          pickBool('ready_for_pickup_enabled', 1),
+          pickBool('out_for_delivery_enabled', 1),
+          pickBool('order_completed_enabled', 1),
+          pickBool('cancelled_enabled', 1),
+          pickBool('refund_enabled', 1)
+        );
+        await db.run(
+          `UPDATE store_settings SET whatsapp_notifications_enabled = ?, updated_at = datetime('now') WHERE id = 1`,
+          isEnabled
+        );
+
+        await whatsappService.recordAudit({
+          admin,
+          action: 'update_settings',
+          targetId: '1',
+          details: { is_enabled: Boolean(isEnabled), default_language: defaultLang },
+        });
+        const updated = await db.get('SELECT * FROM whatsapp_notification_settings WHERE id = 1');
+        return sendJson(res, 200, { settings: { ...updated, is_enabled: Boolean(isEnabled) } });
+      }
+
+      if (pathname.startsWith('/api/admin/whatsapp/templates/') && method === 'PUT') {
+        const id = pathname.split('/').pop();
+        const existing = await db.get('SELECT * FROM whatsapp_templates WHERE id = ?', id);
+        if (!existing) return sendJson(res, 404, { error: 'WhatsApp template not found.' });
+
+        const body = await readBody(req);
+        const metaTemplateName =
+          body.meta_template_name !== undefined
+            ? String(body.meta_template_name).trim()
+            : body.template_name !== undefined
+              ? String(body.template_name).trim()
+              : existing.meta_template_name;
+        const bodyTemplate =
+          body.body_template !== undefined
+            ? String(body.body_template)
+            : body.body_text !== undefined
+              ? String(body.body_text)
+              : existing.body_template;
+        const metaStatus = ['approved', 'pending', 'rejected'].includes(body.meta_status)
+          ? body.meta_status
+          : existing.meta_status;
+        const isEnabled = body.is_enabled !== undefined ? (body.is_enabled ? 1 : 0) : existing.is_enabled;
+
+        if (!metaTemplateName || !bodyTemplate.trim()) {
+          return sendJson(res, 400, { error: 'Template name and body text are required.' });
+        }
+
+        await db.run(
+          `UPDATE whatsapp_templates
+           SET meta_template_name = ?, body_template = ?, meta_status = ?, is_enabled = ?, updated_at = datetime('now')
+           WHERE id = ?`,
+          metaTemplateName,
+          bodyTemplate,
+          metaStatus,
+          isEnabled,
+          id
+        );
+
+        if (existing.event_type === 'order_created') {
+          const col =
+            existing.language === 'ta'
+              ? 'whatsapp_template_ta'
+              : existing.language === 'hi'
+                ? 'whatsapp_template_hi'
+                : 'whatsapp_template_en';
+          await db.run(`UPDATE store_settings SET ${col} = ?, updated_at = datetime('now') WHERE id = 1`, metaTemplateName);
+        }
+
+        await whatsappService.recordAudit({
+          admin,
+          action: 'update_template',
+          targetId: id,
+          details: { event_type: existing.event_type, language: existing.language, meta_template_name: metaTemplateName, meta_status: metaStatus },
+        });
+        const updated = await db.get('SELECT * FROM whatsapp_templates WHERE id = ?', id);
+        return sendJson(res, 200, { template: updated });
+      }
+
+      if (pathname === '/api/admin/whatsapp/templates/preview' && method === 'POST') {
+        const body = await readBody(req);
+        const bodyText = String(body.body_template ?? body.body_text ?? '');
+        const orderTotal = String(body.order_total || '485');
+        const pickupSlot = String(body.pickup_slot || '2026-12-03 (05:00 PM - 06:00 PM)');
+        const sampleVars = {
+          customer_name: String(body.customer_name || 'Aravind Kumar'),
+          order_number: String(body.order_number || 'PNT-20261202-001'),
+          order_total: orderTotal,
+          amount: orderTotal,
+          payment_status: String(body.payment_status || 'Paid Online (Cashfree)'),
+          pickup_slot: pickupSlot,
+          pickup_time: pickupSlot,
+          items_summary: String(body.items_summary || 'Ponni Raw Rice (5 kg) x1, Gold Winner Oil (1 L) x2'),
+          refund_amount: String(body.refund_amount || '150'),
+        };
+        return sendJson(res, 200, { preview: renderTemplateBody(bodyText, sampleVars) });
+      }
+
+      if (pathname.match(/^\/api\/admin\/whatsapp\/notifications\/[^/]+\/retry$/) && method === 'POST') {
+        const notifId = pathname.split('/')[5];
+        const existing = await db.get('SELECT * FROM whatsapp_notifications WHERE id = ?', notifId);
+        if (!existing) return sendJson(res, 404, { error: 'Notification record not found.' });
+        if (existing.status === 'sent' || existing.status === 'delivered' || existing.status === 'read') {
+          return sendJson(res, 400, { error: 'Notification has already been delivered or sent.' });
+        }
+
+        await db.run(
+          `UPDATE whatsapp_notifications
+           SET status = 'pending', is_permanent_error = 0, error_code = NULL, error_message = NULL,
+               next_retry_at = datetime('now'), updated_at = datetime('now')
+           WHERE id = ?`,
+          notifId
+        );
+        await whatsappService.processQueueBatch();
+        await whatsappService.recordAudit({
+          admin,
+          action: 'retry_notification',
+          targetId: notifId,
+          details: { event_type: existing.event_type, recipient_mobile: existing.recipient_mobile },
+        });
+        const updated = await db.get(
+          `SELECT w.*, o.order_number, o.customer_name
+           FROM whatsapp_notifications w
+           LEFT JOIN customer_orders o ON o.id = w.order_id
+           WHERE w.id = ?`,
+          notifId
+        );
+        return sendJson(res, 200, { notification: updated });
+      }
+
       // Order Management + Notes + Refunds + Status History + WhatsApp Dispatch
       if (pathname.startsWith('/api/admin/orders/') && method === 'PATCH') {
         const id = pathname.split('/').pop();
@@ -2043,6 +3106,29 @@ app.use(async (req, res, next) => {
 
         const nextOrderStatus = body.order_status || existing.order_status;
         const nextPaymentStatus = body.payment_status || existing.payment_status;
+
+        if (body.payment_status !== undefined && nextPaymentStatus !== existing.payment_status) {
+          const allowedStatuses = ['pending_payment', 'paid_at_store', 'paid_upi', 'paid_cashfree', 'refunded'];
+          if (!allowedStatuses.includes(nextPaymentStatus)) {
+            return sendJson(res, 400, { error: 'Invalid payment status.' });
+          }
+          if (nextPaymentStatus === 'paid_cashfree' || nextPaymentStatus === 'paid_upi') {
+            return sendJson(res, 403, {
+              error: 'Online payment statuses cannot be set manually. Only verified Cashfree settlement can mark an online order paid.',
+            });
+          }
+          if (
+            nextPaymentStatus === 'paid_at_store' &&
+            (existing.payment_method === 'cashfree_upi' ||
+              existing.payment_method === 'upi_qr' ||
+              existing.payment_status === 'paid_cashfree' ||
+              existing.payment_status === 'paid_upi')
+          ) {
+            return sendJson(res, 403, {
+              error: 'Online payment orders cannot be manually marked Paid at Store.',
+            });
+          }
+        }
         const cancelReason = body.cancel_reason !== undefined ? body.cancel_reason : existing.cancel_reason;
         const adminNotes = body.admin_notes !== undefined ? body.admin_notes : existing.admin_notes;
         const refundAmount = body.refund_amount !== undefined ? Number(body.refund_amount || 0) : existing.refund_amount;
@@ -2106,9 +3192,22 @@ app.use(async (req, res, next) => {
           }
         });
 
-        const eventMap = { accepted: 'accepted', preparing: 'preparing', ready_for_pickup: 'ready_for_pickup', cancelled: 'cancelled' };
+        const eventMap = {
+          accepted: 'accepted',
+          preparing: 'preparing',
+          ready_for_pickup: 'ready_for_pickup',
+          out_for_delivery: 'out_for_delivery',
+          collected: 'order_completed',
+          cancelled: 'cancelled',
+        };
         const ev = existing.order_status !== nextOrderStatus ? eventMap[nextOrderStatus] : null;
         if (ev) await dispatchWhatsAppNotification(id, ev);
+        if (
+          (refundAmount > 0 && Number(existing.refund_amount || 0) !== Number(refundAmount)) ||
+          (existing.payment_status !== 'refunded' && nextPaymentStatus === 'refunded')
+        ) {
+          await dispatchWhatsAppNotification(id, 'refund');
+        }
 
         const updated = (await db.get('SELECT * FROM customer_orders WHERE id = ?', id));
         return sendJson(res, 200, { order: (await attachItemsToOrders([updated], true))[0] });

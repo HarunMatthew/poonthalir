@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Award, ImagePlus, MessageCircle, Save } from 'lucide-react';
+import { Award, CreditCard, ImagePlus, MessageCircle, Save, ShieldCheck } from 'lucide-react';
 import type { StoreSettings } from '../../types';
 import { saveStoreSettings, uploadMediaImage } from '../../lib/dataService';
 import { useToast } from '../../context/ToastContext';
@@ -8,10 +8,12 @@ import { BrandMark } from '../BrandMark';
 interface AdminSettingsProps {
   settings: StoreSettings;
   whatsappConfigured?: boolean;
+  cashfreeConfigured?: boolean;
+  cashfreeMode?: 'sandbox' | 'production';
   onRefresh: () => Promise<void>;
 }
 
-export function AdminSettings({ settings, whatsappConfigured, onRefresh }: AdminSettingsProps) {
+export function AdminSettings({ settings, whatsappConfigured, cashfreeConfigured, cashfreeMode = 'sandbox', onRefresh }: AdminSettingsProps) {
   const { showToast } = useToast();
   const [form, setForm] = useState({
     store_name: settings.store_name,
@@ -232,6 +234,34 @@ export function AdminSettings({ settings, whatsappConfigured, onRefresh }: Admin
           </button>
         </div>
       </form>
+
+      {/* Cashfree Online Payment Gateway Status (Read-Only) */}
+      <div className="luxury-card rounded-2xl p-6 space-y-3 border border-[#D4AF37]/30">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h3 className="flex items-center gap-2 text-base font-bold text-white">
+              <CreditCard className="h-5 w-5 text-[#D4AF37]" /> Cashfree Online Payment Gateway
+            </h3>
+            <p className="text-xs text-[#BDBDBD] mt-0.5">
+              Cashfree is configured via server environment variables (<code className="text-[#F5D76E]">CASHFREE_ENV</code>,{' '}
+              <code className="text-[#F5D76E]">CASHFREE_CLIENT_ID</code>, <code className="text-[#F5D76E]">CASHFREE_CLIENT_SECRET</code>).
+              Pay at Store remains available alongside Cashfree.
+            </p>
+          </div>
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-bold ${
+              cashfreeConfigured
+                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30'
+                : 'bg-amber-500/20 text-amber-300 border border-amber-400/30'
+            }`}
+          >
+            <ShieldCheck className="h-3.5 w-3.5" />
+            {cashfreeConfigured
+              ? `Configured (${cashfreeMode === 'production' ? 'Production' : 'Sandbox'})`
+              : 'Not Configured'}
+          </span>
+        </div>
+      </div>
     </div>
   );
 }

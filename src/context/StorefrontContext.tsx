@@ -21,6 +21,8 @@ interface StorefrontContextValue {
   products: Product[];
   promotions: Promotion[];
   holidays: StoreHoliday[];
+  cashfreeEnabled: boolean;
+  cashfreeMode: 'sandbox' | 'production';
   reload: () => Promise<void>;
 }
 
@@ -37,6 +39,8 @@ export function StorefrontProvider({ children }: { children: React.ReactNode }) 
   const [products, setProducts] = useState<Product[]>([]);
   const [promotions, setPromotions] = useState<Promotion[]>([]);
   const [holidays, setHolidays] = useState<StoreHoliday[]>([]);
+  const [cashfreeEnabled, setCashfreeEnabled] = useState(false);
+  const [cashfreeMode, setCashfreeMode] = useState<'sandbox' | 'production'>('sandbox');
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -49,6 +53,9 @@ export function StorefrontProvider({ children }: { children: React.ReactNode }) 
       setProducts(payload.products);
       setPromotions(payload.promotions || []);
       setHolidays(payload.holidays);
+      const isSupabase = payload.mode === 'supabase';
+      setCashfreeEnabled(!isSupabase && Boolean(payload.cashfree_enabled));
+      setCashfreeMode(payload.cashfree_mode === 'production' ? 'production' : 'sandbox');
       setMode(payload.mode);
       syncProducts(payload.products);
     } catch (err) {
@@ -74,6 +81,8 @@ export function StorefrontProvider({ children }: { children: React.ReactNode }) 
         products,
         promotions,
         holidays,
+        cashfreeEnabled,
+        cashfreeMode,
         reload,
       }}
     >

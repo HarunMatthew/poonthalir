@@ -3,6 +3,7 @@ import {
   Edit3,
   Eye,
   EyeOff,
+  FileSpreadsheet,
   ImagePlus,
   Layers,
   Plus,
@@ -10,6 +11,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { AdminBulkUploadModal } from './AdminBulkUploadModal';
 import type { Category, DealTag, Product, ProductUnit } from '../../types';
 import {
   calculateDiscount,
@@ -146,6 +148,7 @@ export function AdminProducts({ products, categories, onRefresh }: AdminProducts
   const { showToast } = useToast();
   const [search, setSearch] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
+  const [bulkModalOpen, setBulkModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<ProductFormState>(() => getEmptyForm(categories));
   const [uploading, setUploading] = useState(false);
@@ -529,14 +532,24 @@ export function AdminProducts({ products, categories, onRefresh }: AdminProducts
             className="w-full rounded-xl bg-[#151515] border border-[#D4AF37]/25 pl-10 pr-4 py-2.5 text-sm text-white placeholder-[#BDBDBD]/60 focus:outline-none focus:border-[#F5D76E]"
           />
         </div>
-        <button
-          type="button"
-          onClick={openCreate}
-          className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#D4AF37] px-5 py-2.5 text-xs font-bold uppercase tracking-wider text-[#0B0B0B] hover:bg-[#F5D76E] transition-colors"
-        >
-          <Plus className="h-4 w-4" />
-          Add New Product
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setBulkModalOpen(true)}
+            className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#D4AF37]/45 bg-[#151515] px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-[#F5D76E] hover:bg-[#D4AF37] hover:text-[#0B0B0B] transition-colors"
+          >
+            <FileSpreadsheet className="h-4 w-4" />
+            Bulk Upload Products
+          </button>
+          <button
+            type="button"
+            onClick={openCreate}
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#D4AF37] px-5 py-2.5 text-xs font-bold uppercase tracking-wider text-[#0B0B0B] hover:bg-[#F5D76E] transition-colors"
+          >
+            <Plus className="h-4 w-4" />
+            Add New Product
+          </button>
+        </div>
       </div>
 
       {/* Mobile Product Cards */}
@@ -1584,6 +1597,13 @@ export function AdminProducts({ products, categories, onRefresh }: AdminProducts
             </form>
           </div>
         </div>
+      )}
+      {bulkModalOpen && (
+        <AdminBulkUploadModal
+          existingProducts={products}
+          onClose={() => setBulkModalOpen(false)}
+          onSuccess={onRefresh}
+        />
       )}
     </div>
   );

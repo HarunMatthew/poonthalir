@@ -39,6 +39,15 @@ const TABLES_IN_ORDER = [
   'session',
   'account',
   'verification',
+  'upi_payment_accounts',
+  'upi_payment_attempts',
+  'cashfree_payments',
+  'cashfree_webhook_events',
+  'whatsapp_senders',
+  'whatsapp_notification_settings',
+  'whatsapp_templates',
+  'whatsapp_webhook_events',
+  'whatsapp_audit_logs',
 ];
 
 async function main() {
@@ -71,6 +80,11 @@ async function main() {
     console.log('2. Migrating rows from SQLite to Neon PostgreSQL inside a single atomic transaction...');
     await pgDb.transaction(async (tx) => {
       for (const table of TABLES_IN_ORDER) {
+        const exists = sqlite.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(table);
+        if (!exists) {
+          console.log(`   - ${table}: not present in SQLite (skipped)`);
+          continue;
+        }
         const rows = sqlite.prepare(`SELECT * FROM "${table}"`).all();
         if (rows.length === 0) {
           console.log(`   - ${table}: 0 rows (skipped)`);
