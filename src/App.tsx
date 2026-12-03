@@ -18,6 +18,7 @@ import { OrderConfirmationPage } from './pages/OrderConfirmationPage';
 import { CashfreeReturnPage } from './pages/CashfreeReturnPage';
 import { TrackOrderPage } from './pages/TrackOrderPage';
 import { AccountPage } from './pages/AccountPage';
+import { ContactUsPage, PrivacyPolicyPage, RefundPolicyPage, TermsPage } from './pages/PolicyPages';
 
 const WishlistPage = lazy(() => import('./pages/WishlistPage').then((m) => ({ default: m.WishlistPage })));
 const ComparePage = lazy(() => import('./pages/ComparePage').then((m) => ({ default: m.ComparePage })));
@@ -89,6 +90,11 @@ function CustomerRoutes() {
             <Route path="/order-confirmation/:orderNumber" element={<OrderConfirmationPage />} />
             <Route path="/track-order" element={<TrackOrderPage />} />
             <Route path="/account" element={<AccountPage />} />
+            <Route path="/contact" element={<ContactUsPage />} />
+            <Route path="/terms" element={<TermsPage />} />
+            <Route path="/refund-policy" element={<RefundPolicyPage />} />
+            <Route path="/refunds-and-cancellations" element={<RefundPolicyPage />} />
+            <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </Suspense>

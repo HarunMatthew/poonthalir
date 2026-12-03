@@ -99,7 +99,12 @@ export function Footer({ settings }: { settings: StoreSettings }) {
 
         <div className="pt-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#BDBDBD]">
           <p>{t('footer.rights', { year, storeName: settings.store_name })}</p>
-          <p className="text-[#BDBDBD]/80">{t('footer.pickupFooter')}</p>
+          <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2">
+            <Link to="/contact" className="hover:text-[#F5D76E] transition-colors">Contact Us</Link>
+            <Link to="/terms" className="hover:text-[#F5D76E] transition-colors">Terms &amp; Conditions</Link>
+            <Link to="/refund-policy" className="hover:text-[#F5D76E] transition-colors">Refunds &amp; Cancellations</Link>
+            <Link to="/privacy-policy" className="hover:text-[#F5D76E] transition-colors">Privacy Policy</Link>
+          </div>
         </div>
       </div>
     </footer>
