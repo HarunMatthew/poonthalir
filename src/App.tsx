@@ -37,6 +37,19 @@ function shouldPlayIntroOnLoad(): boolean {
   try {
     if (typeof window === 'undefined') return false;
     if (window.location.pathname.startsWith('/pay/')) return false;
+    if (
+      window.location.pathname === '/contact' ||
+      window.location.pathname === '/terms' ||
+      window.location.pathname === '/refund-policy' ||
+      window.location.pathname === '/refunds-and-cancellations' ||
+      window.location.pathname === '/privacy-policy'
+    ) {
+      return false;
+    }
+    if (navigator.webdriver) return false;
+    if (/bot|crawl|spider|headless|lighthouse|cashfree|slurp|bingpreview/i.test(navigator.userAgent || '')) {
+      return false;
+    }
     return window.sessionStorage.getItem(INTRO_SESSION_KEY) !== '1';
   } catch {
     return false;
