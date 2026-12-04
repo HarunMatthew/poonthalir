@@ -106,8 +106,9 @@ export function validateOfferInput({
   const rawOffer = offerPrice === undefined || offerPrice === null ? '' : String(offerPrice).trim();
   const start = String(offerStartDate || '').trim();
   const expiry = String(offerExpiryDate || '').trim();
+  const enabledExplicitlyFalse = offerEnabled === false || offerEnabled === 0;
 
-  if (rawOffer === '') {
+  if (rawOffer === '' || (enabledExplicitlyFalse && Number(rawOffer) === mrpNum)) {
     return {
       ok: true,
       mrp: Number(mrpNum.toFixed(2)),
