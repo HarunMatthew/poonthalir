@@ -87,8 +87,8 @@ export function HeroSection({ campaign, activeOfferCount }: HeroSectionProps) {
 
           {/* Hero Search Bar with Instant Suggestions */}
           <form onSubmit={handleHeroSearch} className="mt-6 max-w-xl relative">
-            <div className="flex items-center gap-2 rounded-2xl bg-[#151515]/95 border border-[#D4AF37]/40 p-1.5 shadow-xl backdrop-blur-md">
-              <Search className="ml-3 h-4 w-4 text-[#D4AF37] shrink-0" />
+            <div className="flex items-center gap-1.5 sm:gap-2 rounded-2xl bg-[#151515]/95 border border-[#D4AF37]/40 p-1.5 shadow-xl backdrop-blur-md">
+              <Search className="ml-2 sm:ml-3 h-4 w-4 text-[#D4AF37] shrink-0" />
               <input
                 type="search"
                 value={searchTerm}
@@ -96,11 +96,11 @@ export function HeroSection({ campaign, activeOfferCount }: HeroSectionProps) {
                 onBlur={() => window.setTimeout(() => setFocused(false), 180)}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 placeholder={t('nav.searchPlaceholder')}
-                className="flex-1 bg-transparent px-2 py-2 text-sm text-white placeholder-[#BDBDBD]/65 focus:outline-none"
+                className="flex-1 min-w-0 bg-transparent px-1.5 sm:px-2 py-2 text-xs sm:text-sm text-white placeholder-[#BDBDBD]/65 focus:outline-none"
               />
               <button
                 type="submit"
-                className="rounded-xl bg-[#D4AF37] px-4 sm:px-5 py-2.5 text-xs font-bold uppercase tracking-wider text-[#0B0B0B] hover:bg-[#F5D76E] transition-colors shrink-0"
+                className="rounded-xl bg-[#D4AF37] px-3 sm:px-5 py-2 sm:py-2.5 text-[11px] sm:text-xs font-bold uppercase tracking-wider text-[#0B0B0B] hover:bg-[#F5D76E] transition-colors shrink-0"
               >
                 {t('nav.searchBtn')}
               </button>

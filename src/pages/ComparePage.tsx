@@ -11,7 +11,9 @@ import {
   formatDateShort,
   formatWeightLabel,
   getDefaultVariant,
+  getEffectiveProductPricing,
   getLocalizedProductName,
+  sortProductsAlphabetically,
 } from '../lib/utils';
 
 export function ComparePage() {
@@ -22,8 +24,11 @@ export function ComparePage() {
 
   const items = useMemo(() => {
     const map = new Map(products.map((p) => [p.id, p]));
-    return compareIds.map((id) => map.get(id)).filter((p): p is NonNullable<typeof p> => Boolean(p));
-  }, [compareIds, products]);
+    return sortProductsAlphabetically(
+      compareIds.map((id) => map.get(id)).filter((p): p is NonNullable<typeof p> => Boolean(p)),
+      i18n.language
+    );
+  }, [compareIds, i18n.language, products]);
 
   return (
     <CustomerLayout>
@@ -99,23 +104,26 @@ export function ComparePage() {
                   <td className="p-4 text-xs font-semibold text-[#BDBDBD]">{t('compare.rowPrice')}</td>
                   {items.map((p) => (
                     <td key={p.id} className="p-4 font-bold text-[#F5D76E] text-base">
-                      {formatCurrency(p.offer_price)}
+                      {formatCurrency(getEffectiveProductPricing(p, getDefaultVariant(p)).sellingPrice)}
                     </td>
                   ))}
                 </tr>
                 <tr>
                   <td className="p-4 text-xs font-semibold text-[#BDBDBD]">{t('compare.rowMrp')}</td>
-                  {items.map((p) => (
-                    <td key={p.id} className="p-4 text-[#BDBDBD] line-through">
-                      {formatCurrency(p.original_price)}
-                    </td>
-                  ))}
+                  {items.map((p) => {
+                    const pr = getEffectiveProductPricing(p, getDefaultVariant(p));
+                    return (
+                      <td key={p.id} className={`p-4 text-[#BDBDBD] ${pr.isOfferActive ? 'line-through' : ''}`}>
+                        {formatCurrency(pr.mrp)}
+                      </td>
+                    );
+                  })}
                 </tr>
                 <tr>
                   <td className="p-4 text-xs font-semibold text-[#BDBDBD]">{t('compare.rowDiscount')}</td>
                   {items.map((p) => (
                     <td key={p.id} className="p-4 text-emerald-400 font-bold">
-                      {p.discount_percentage}%
+                      {getEffectiveProductPricing(p, getDefaultVariant(p)).discountPercentage}%
                     </td>
                   ))}
                 </tr>

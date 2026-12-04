@@ -8,7 +8,9 @@ import {
   buildWhatsAppShareUrl,
   formatDateShort,
   getLocalizedPromoTitle,
+  hasActiveProductOffer,
   isProductAvailableForSale,
+  sortProductsAlphabetically,
 } from '../lib/utils';
 import type { DealTag } from '../types';
 
@@ -28,10 +30,10 @@ export function OffersPage() {
   ];
 
   const offerProducts = useMemo(() => {
-    const active = products.filter((p) => isProductAvailableForSale(p) && p.discount_percentage > 0);
-    if (tab === 'all') return active.sort((a, b) => b.discount_percentage - a.discount_percentage);
-    return active.filter((p) => p.deal_tag === tab);
-  }, [products, tab]);
+    const active = products.filter((p) => isProductAvailableForSale(p) && hasActiveProductOffer(p));
+    const filtered = tab === 'all' ? active : active.filter((p) => p.deal_tag === tab);
+    return sortProductsAlphabetically(filtered, i18n.language);
+  }, [i18n.language, products, tab]);
 
   const handleCopyCode = async (id: string, code: string) => {
     try {

@@ -1201,12 +1201,17 @@ export async function initSchema(db) {
     );
   }
 
+  // Migration 007: Smart Product Pricing, Offer Period & Enable/Disable Flag
+  await addColIfMissing(db, 'products', 'offer_enabled', 'INTEGER NOT NULL DEFAULT 1');
+  await addColIfMissing(db, 'product_variants', 'offer_enabled', 'INTEGER NOT NULL DEFAULT 1');
+
   await db.run('INSERT INTO schema_migrations (id) VALUES (?) ON CONFLICT DO NOTHING', '001_initial_schema');
   await db.run('INSERT INTO schema_migrations (id) VALUES (?) ON CONFLICT DO NOTHING', '002_better_auth_tables');
   await db.run('INSERT INTO schema_migrations (id) VALUES (?) ON CONFLICT DO NOTHING', '003_upi_qr_payments');
   await db.run('INSERT INTO schema_migrations (id) VALUES (?) ON CONFLICT DO NOTHING', '004_cashfree_sandbox_payments');
   await db.run('INSERT INTO schema_migrations (id) VALUES (?) ON CONFLICT DO NOTHING', '005_cashfree_payment_status');
   await db.run('INSERT INTO schema_migrations (id) VALUES (?) ON CONFLICT DO NOTHING', '006_whatsapp_business_system');
+  await db.run('INSERT INTO schema_migrations (id) VALUES (?) ON CONFLICT DO NOTHING', '007_smart_pricing_offers');
 }
 
 export async function seedInitialData(db, { getIstNow, addDaysToIso, hashPassword }) {

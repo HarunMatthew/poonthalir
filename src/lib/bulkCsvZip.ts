@@ -97,11 +97,12 @@ export function parseSimpleProductCsv(text: string): ParsedSimpleCsvRow[] {
 
   return matrix.slice(1).map((cols, i) => {
     const mrpRaw = cols[idxMrp] ?? '';
-    const offerPriceRaw = cols[idxOffer] ?? '';
+    const offerPriceRaw = (cols[idxOffer] ?? '').trim();
     const mrp = Number(mrpRaw);
-    const offer_price = Number(offerPriceRaw);
+    const hasOffer = offerPriceRaw !== '';
+    const offer_price = hasOffer ? Number(offerPriceRaw) : (Number.isFinite(mrp) && mrp > 0 ? mrp : 0);
     const discount_percentage =
-      Number.isFinite(mrp) && mrp > 0 && Number.isFinite(offer_price) && offer_price > 0 && offer_price <= mrp
+      hasOffer && Number.isFinite(mrp) && mrp > 0 && Number.isFinite(offer_price) && offer_price > 0 && offer_price < mrp
         ? Math.round(((mrp - offer_price) / mrp) * 100)
         : 0;
 

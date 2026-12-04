@@ -21,6 +21,7 @@ import { evaluatePromotionsAndLoyalty } from '../lib/dataService';
 import {
   formatCurrency,
   formatWeightLabel,
+  getEffectiveProductPricing,
   getLocalizedProductName,
   getLocalizedPromoTitle,
 } from '../lib/utils';
@@ -127,8 +128,9 @@ export function CartPage() {
               {items.map((item) => {
                 const { cartKey, product, variant, quantity } = item;
                 const itemImg = variant?.image_url || product.image_url || '/images/products/rice.jpg';
-                const unitOffer = variant ? variant.offer_price : product.offer_price;
-                const unitMrp = variant ? variant.mrp_price : product.original_price;
+                const pricing = getEffectiveProductPricing(product, variant);
+                const unitOffer = pricing.sellingPrice;
+                const unitMrp = pricing.mrp;
                 const rawPack = variant ? variant.variant_name : product.quantity_label;
                 const packLabel = formatWeightLabel(rawPack, i18n.language);
                 const locName = getLocalizedProductName(product, i18n.language);
@@ -339,7 +341,7 @@ export function CartPage() {
                 const p = products.find((prod) => prod.id === entry.product_id);
                 if (!p) return null;
                 const variant = entry.variant_id ? p.variants?.find((v) => v.id === entry.variant_id) || null : null;
-                const price = variant ? variant.offer_price : p.offer_price;
+                const price = getEffectiveProductPricing(p, variant).sellingPrice;
                 const label = variant ? variant.variant_name : p.quantity_label;
                 return (
                   <div key={`${entry.product_id}-${entry.variant_id || 'base'}`} className="luxury-card rounded-2xl p-4 flex items-center gap-3">

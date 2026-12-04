@@ -139,6 +139,8 @@ export interface Category {
   updated_at?: string;
 }
 
+export type OfferStatus = 'none' | 'upcoming' | 'active' | 'expired' | 'disabled';
+
 export interface ProductVariant {
   id: string;
   product_id: string;
@@ -147,6 +149,10 @@ export interface ProductVariant {
   weight_unit: string;
   mrp_price: number;
   offer_price: number;
+  selling_price?: number;
+  is_offer_active?: boolean;
+  offer_status?: OfferStatus;
+  offer_enabled?: boolean;
   cost_price?: number | null;
   discount_percentage: number;
   stock_quantity: number;
@@ -192,6 +198,10 @@ export interface Product {
   image_url: string | null;
   original_price: number;
   offer_price: number;
+  selling_price?: number;
+  is_offer_active?: boolean;
+  offer_status?: OfferStatus;
+  offer_enabled?: boolean;
   discount_percentage: number;
   offer_start_date: string;
   offer_expiry_date: string;

@@ -51,9 +51,9 @@ export const IntroScreen: React.FC<IntroScreenProps> = ({ onComplete }) => {
       reducedMotion = false;
     }
 
-    // Hold brand cleanly then transition into homepage (~3.7s normal, ~1.0s reduced-motion)
-    const exitStartMs = reducedMotion ? 650 : 3150;
-    const doneMs = reducedMotion ? 1050 : 3750;
+    // Hold brand cleanly then transition into homepage (~2.3s normal, ~0.8s reduced-motion)
+    const exitStartMs = reducedMotion ? 450 : 1800;
+    const doneMs = reducedMotion ? 800 : 2350;
 
     const exitTimer = window.setTimeout(() => {
       setExiting(true);

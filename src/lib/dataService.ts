@@ -578,6 +578,7 @@ export type VariantDraftInput = {
   image_url?: string | null;
   offer_start_date?: string | null;
   offer_expiry_date?: string | null;
+  offer_enabled?: boolean;
   is_active: boolean;
   display_order: number;
 };
@@ -610,6 +611,16 @@ export async function updateProduct(id: string, input: ProductInput): Promise<Pr
   return res.product;
 }
 
+export async function translateProductName(input: {
+  name: string;
+  brand?: string;
+}): Promise<{ name_ta: string; name_hi: string; provider: string; preserved_tokens?: string[] }> {
+  return apiRequest('/api/admin/products/translate-name', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
 export async function deleteProduct(id: string): Promise<void> {
   await apiRequest(`/api/admin/products/${id}`, { method: 'DELETE' });
 }
@@ -629,7 +640,7 @@ export interface SimpleBulkImportRowPayload {
   image_filename: string;
   product_name: string;
   mrp: number;
-  offer_price: number;
+  offer_price: number | string;
   image_data_url: string;
 }
 
@@ -660,6 +671,37 @@ export async function simpleBulkImportProducts(rows: SimpleBulkImportRowPayload[
   return apiRequest('/api/admin/products/simple-bulk-import', {
     method: 'POST',
     body: JSON.stringify({ rows }),
+  });
+}
+
+export interface ExcelBulkImportFailedRow {
+  rowNumber: number;
+  product_name: string;
+  brand: string;
+  category: string;
+  pack_size: string;
+  unit: string;
+  image_filename: string;
+  error: string;
+}
+
+export interface ExcelBulkImportResponse {
+  ok: boolean;
+  succeeded: {
+    id: string;
+    name: string;
+    brand: string;
+    variants_count: number;
+    has_variants: boolean;
+    image_url: string;
+  }[];
+  failed: ExcelBulkImportFailedRow[];
+}
+
+export async function excelBulkImportProducts(groups: unknown[]): Promise<ExcelBulkImportResponse> {
+  return apiRequest('/api/admin/products/excel-bulk-import', {
+    method: 'POST',
+    body: JSON.stringify({ groups }),
   });
 }
 

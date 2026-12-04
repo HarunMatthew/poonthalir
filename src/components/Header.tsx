@@ -148,7 +148,7 @@ export function Header({ settings }: HeaderProps) {
             <span className="truncate">{displayLocation}</span>
             <ChevronDown className="h-3 w-3 text-[#D4AF37] shrink-0" />
           </button>
-          <div className="shrink-0 lg:hidden">
+          <div className="shrink-0">
             <LanguageSelector compact />
           </div>
         </div>
@@ -156,19 +156,19 @@ export function Header({ settings }: HeaderProps) {
 
       <div className="mx-auto max-w-7xl px-3 sm:px-6 lg:px-8">
         <div className="flex h-16 sm:h-20 items-center justify-between gap-2 sm:gap-4">
-          <Link to="/" className="focus:outline-none min-w-0 shrink" onClick={() => setMobileMenuOpen(false)}>
-            <BrandMark logoUrl={settings.logo_url} storeName={settings.store_name} />
+          <Link to="/" className="focus:outline-none min-w-0 shrink-0" onClick={() => setMobileMenuOpen(false)}>
+            <BrandMark logoUrl={settings.logo_url} storeName={settings.store_name} size="sm" />
           </Link>
 
           {/* Desktop Navigation */}
-          <nav className="hidden lg:flex items-center gap-3 xl:gap-5 min-w-0" aria-label="Primary Navigation">
+          <nav className="hidden lg:flex flex-1 justify-center items-center gap-3 xl:gap-5 min-w-0 overflow-hidden px-2" aria-label="Primary Navigation">
             {navLinks.map((link) => (
               <NavLink
                 key={link.to}
                 to={link.to}
                 end={link.to === '/'}
                 className={({ isActive }) =>
-                  `text-xs xl:text-sm font-medium tracking-wide transition-colors whitespace-nowrap ${
+                  `text-xs xl:text-sm font-medium tracking-wide transition-colors whitespace-nowrap truncate ${
                     isActive ? 'text-[#F5D76E]' : 'text-[#BDBDBD] hover:text-[#F5D76E]'
                   }`
                 }
@@ -180,12 +180,6 @@ export function Header({ settings }: HeaderProps) {
 
           {/* Right Controls */}
           <div className="flex items-center gap-1 sm:gap-2 shrink-0">
-            <div className="hidden lg:block xl:hidden">
-              <LanguageSelector compact />
-            </div>
-            <div className="hidden xl:block">
-              <LanguageSelector />
-            </div>
 
             <button
               type="button"

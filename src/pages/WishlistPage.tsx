@@ -7,7 +7,7 @@ import { ProductCard } from '../components/ProductCard';
 import { useStorefront } from '../context/StorefrontContext';
 import { useWishlist } from '../context/WishlistContext';
 import { useCart } from '../context/CartContext';
-import { formatCurrency, getDefaultVariant, getLocalizedProductName, isProductAvailableForSale } from '../lib/utils';
+import { formatCurrency, getDefaultVariant, getEffectiveProductPricing, getLocalizedProductName, isProductAvailableForSale, sortProductsAlphabetically } from '../lib/utils';
 
 export function WishlistPage() {
   const { t, i18n } = useTranslation();
@@ -30,10 +30,13 @@ export function WishlistPage() {
 
   const wishlistedProducts = useMemo(
     () =>
-      wishlistIds
-        .map((id) => productMap.get(id))
-        .filter((p): p is NonNullable<typeof p> => Boolean(p && isProductAvailableForSale(p))),
-    [productMap, wishlistIds]
+      sortProductsAlphabetically(
+        wishlistIds
+          .map((id) => productMap.get(id))
+          .filter((p): p is NonNullable<typeof p> => Boolean(p && isProductAvailableForSale(p))),
+        i18n.language
+      ),
+    [i18n.language, productMap, wishlistIds]
   );
 
   const handleCreateList = (e: React.FormEvent) => {
@@ -109,7 +112,7 @@ export function WishlistPage() {
               </Link>
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-5">
               {wishlistedProducts.map((product) => (
                 <ProductCard key={product.id} product={product} onShare={handleShare} />
               ))}
@@ -130,7 +133,7 @@ export function WishlistPage() {
                 const variant = entry.variant_id
                   ? (prod.variants || []).find((v) => v.id === entry.variant_id) || null
                   : null;
-                const price = variant ? variant.offer_price : prod.offer_price;
+                const price = getEffectiveProductPricing(prod, variant).sellingPrice;
                 return (
                   <div
                     key={`${entry.product_id}::${entry.variant_id || 'base'}`}
@@ -256,7 +259,7 @@ export function WishlistPage() {
                             </Link>
                             <div className="flex items-center gap-2 shrink-0">
                               <span className="text-[#F5D76E] font-bold">
-                                {formatCurrency((variant?.offer_price || prod.offer_price) * item.quantity)}
+                                {formatCurrency(getEffectiveProductPricing(prod, variant).sellingPrice * item.quantity)}
                               </span>
                               <button
                                 type="button"

@@ -6,13 +6,14 @@ import { CustomerLayout, useShareProduct } from '../components/CustomerLayout';
 import { ProductCard } from '../components/ProductCard';
 import { useStorefront } from '../context/StorefrontContext';
 import {
+  compareProductsAlphabetically,
+  getEffectiveProductPricing,
   getLocalizedCategoryName,
-  isOfferExpired,
   isProductAvailableForSale,
   searchProductScore,
 } from '../lib/utils';
 
-type SortOption = 'featured' | 'popularity' | 'discount_desc' | 'price_asc' | 'price_desc' | 'rating_desc';
+type SortOption = 'name_asc' | 'featured' | 'popularity' | 'discount_desc' | 'price_asc' | 'price_desc' | 'rating_desc';
 type AvailabilityFilter = 'in_stock' | 'low_stock' | 'all_published';
 const PAGE_SIZE = 12;
 
@@ -28,7 +29,7 @@ export function ProductsPage() {
   const [maxPrice, setMaxPrice] = useState<number>(0);
   const [minDiscount, setMinDiscount] = useState<number>(0);
   const [availability, setAvailability] = useState<AvailabilityFilter>('in_stock');
-  const [sortBy, setSortBy] = useState<SortOption>('featured');
+  const [sortBy, setSortBy] = useState<SortOption>('name_asc');
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
@@ -42,7 +43,7 @@ export function ProductsPage() {
   }, [searchParams]);
 
   const activeCatalogProducts = useMemo(
-    () => products.filter((p) => p.is_published && !isOfferExpired(p)),
+    () => products.filter((p) => p.is_published),
     [products]
   );
 
@@ -54,13 +55,17 @@ export function ProductsPage() {
   const filtered = useMemo(() => {
     const q = search.trim();
     const list = activeCatalogProducts
-      .map((p) => ({ product: p, score: searchProductScore(p, q, i18n.language) }))
-      .filter(({ product: p, score }) => {
+      .map((p) => ({
+        product: p,
+        pricing: getEffectiveProductPricing(p),
+        score: searchProductScore(p, q, i18n.language),
+      }))
+      .filter(({ product: p, pricing, score }) => {
         if (q && score <= 0) return false;
         if (categorySlug !== 'all' && p.category_slug !== categorySlug) return false;
         if (brandFilter !== 'all' && p.brand !== brandFilter) return false;
-        if (maxPrice > 0 && p.offer_price > maxPrice) return false;
-        if (minDiscount > 0 && p.discount_percentage < minDiscount) return false;
+        if (maxPrice > 0 && pricing.sellingPrice > maxPrice) return false;
+        if (minDiscount > 0 && pricing.discountPercentage < minDiscount) return false;
         if (availability === 'in_stock' && !isProductAvailableForSale(p)) return false;
         if (availability === 'low_stock' && (p.stock_quantity <= 0 || p.stock_quantity > p.low_stock_threshold)) {
           return false;
@@ -70,13 +75,18 @@ export function ProductsPage() {
 
     return list
       .sort((a, b) => {
+        if (sortBy === 'name_asc') return compareProductsAlphabetically(a.product, b.product, i18n.language);
         if (q && b.score !== a.score) return b.score - a.score;
         if (sortBy === 'popularity') return (b.product.sales_count || 0) - (a.product.sales_count || 0);
-        if (sortBy === 'discount_desc') return b.product.discount_percentage - a.product.discount_percentage;
-        if (sortBy === 'price_asc') return a.product.offer_price - b.product.offer_price;
-        if (sortBy === 'price_desc') return b.product.offer_price - a.product.offer_price;
+        if (sortBy === 'discount_desc') return b.pricing.discountPercentage - a.pricing.discountPercentage;
+        if (sortBy === 'price_asc') return a.pricing.sellingPrice - b.pricing.sellingPrice;
+        if (sortBy === 'price_desc') return b.pricing.sellingPrice - a.pricing.sellingPrice;
         if (sortBy === 'rating_desc') return (b.product.rating_avg || 0) - (a.product.rating_avg || 0);
-        return Number(b.product.is_featured) - Number(a.product.is_featured);
+        if (sortBy === 'featured') {
+          const featDiff = Number(b.product.is_featured) - Number(a.product.is_featured);
+          if (featDiff !== 0) return featDiff;
+        }
+        return compareProductsAlphabetically(a.product, b.product, i18n.language);
       })
       .map((entry) => entry.product);
   }, [activeCatalogProducts, availability, brandFilter, categorySlug, i18n.language, maxPrice, minDiscount, search, sortBy]);
@@ -96,7 +106,7 @@ export function ProductsPage() {
     setMaxPrice(0);
     setMinDiscount(0);
     setAvailability('in_stock');
-    setSortBy('featured');
+    setSortBy('name_asc');
   };
 
   return (
@@ -140,6 +150,7 @@ export function ProductsPage() {
                 aria-label={t('catalog.sortFeatured')}
                 className="w-full sm:w-48 appearance-none rounded-xl bg-[#151515] border border-[#D4AF37]/25 pl-9 pr-8 py-2.5 text-sm text-white"
               >
+                <option value="name_asc">A–Z (Alphabetical)</option>
                 <option value="featured">{t('catalog.sortFeatured')}</option>
                 <option value="popularity">{t('catalog.sortPopularity')}</option>
                 <option value="discount_desc">{t('catalog.sortDiscount')}</option>

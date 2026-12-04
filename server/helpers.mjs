@@ -1,5 +1,152 @@
 import crypto from 'node:crypto';
 
+export function computeOfferPricing({
+  mrp,
+  offerPrice,
+  offerStartDate,
+  offerExpiryDate,
+  offerEnabled = true,
+  todayIst,
+}) {
+  const mrpNum = Number(mrp || 0);
+  const hasRawOffer =
+    offerPrice !== null &&
+    offerPrice !== undefined &&
+    offerPrice !== '' &&
+    Number.isFinite(Number(offerPrice));
+  const offerNum = hasRawOffer ? Number(offerPrice) : null;
+  const enabled = offerEnabled === undefined || offerEnabled === null ? true : Boolean(offerEnabled);
+  const start = String(offerStartDate || '').trim();
+  const expiry = String(offerExpiryDate || '').trim();
+
+  if (!Number.isFinite(mrpNum) || mrpNum <= 0) {
+    return {
+      mrp: 0,
+      offer_price: 0,
+      selling_price: 0,
+      is_offer_active: false,
+      offer_status: 'none',
+      discount_percentage: 0,
+      offer_enabled: false,
+    };
+  }
+
+  if (offerNum === null || !(offerNum > 0) || !(offerNum < mrpNum)) {
+    return {
+      mrp: mrpNum,
+      offer_price: mrpNum,
+      selling_price: mrpNum,
+      is_offer_active: false,
+      offer_status: 'none',
+      discount_percentage: 0,
+      offer_enabled: false,
+    };
+  }
+
+  if (!enabled) {
+    return {
+      mrp: mrpNum,
+      offer_price: offerNum,
+      selling_price: mrpNum,
+      is_offer_active: false,
+      offer_status: 'disabled',
+      discount_percentage: 0,
+      offer_enabled: false,
+    };
+  }
+
+  if (start && todayIst && todayIst < start) {
+    return {
+      mrp: mrpNum,
+      offer_price: offerNum,
+      selling_price: mrpNum,
+      is_offer_active: false,
+      offer_status: 'upcoming',
+      discount_percentage: 0,
+      offer_enabled: true,
+    };
+  }
+
+  if (expiry && todayIst && todayIst > expiry) {
+    return {
+      mrp: mrpNum,
+      offer_price: offerNum,
+      selling_price: mrpNum,
+      is_offer_active: false,
+      offer_status: 'expired',
+      discount_percentage: 0,
+      offer_enabled: true,
+    };
+  }
+
+  return {
+    mrp: mrpNum,
+    offer_price: offerNum,
+    selling_price: offerNum,
+    is_offer_active: true,
+    offer_status: 'active',
+    discount_percentage: Math.max(1, Math.round(((mrpNum - offerNum) / mrpNum) * 100)),
+    offer_enabled: true,
+  };
+}
+
+export function validateOfferInput({
+  mrp,
+  offerPrice,
+  offerStartDate,
+  offerExpiryDate,
+  offerEnabled,
+  label = 'Product',
+}) {
+  const mrpNum = Number(mrp);
+  if (!Number.isFinite(mrpNum) || mrpNum <= 0) {
+    return { ok: false, error: `${label}: MRP must be greater than zero.` };
+  }
+
+  const rawOffer = offerPrice === undefined || offerPrice === null ? '' : String(offerPrice).trim();
+  const start = String(offerStartDate || '').trim();
+  const expiry = String(offerExpiryDate || '').trim();
+
+  if (rawOffer === '') {
+    return {
+      ok: true,
+      mrp: Number(mrpNum.toFixed(2)),
+      offer_price: Number(mrpNum.toFixed(2)),
+      discount_percentage: 0,
+      offer_start_date: '',
+      offer_expiry_date: '',
+      offer_enabled: false,
+    };
+  }
+
+  const offerNum = Number(rawOffer);
+  if (!Number.isFinite(offerNum) || offerNum <= 0) {
+    return { ok: false, error: `${label}: Offer price must be greater than zero.` };
+  }
+  if (offerNum >= mrpNum) {
+    return { ok: false, error: `${label}: Offer price must be lower than MRP (₹${mrpNum}).` };
+  }
+  if (start && !/^\d{4}-\d{2}-\d{2}$/.test(start)) {
+    return { ok: false, error: `${label}: Invalid offer start date format.` };
+  }
+  if (expiry && !/^\d{4}-\d{2}-\d{2}$/.test(expiry)) {
+    return { ok: false, error: `${label}: Invalid offer expiry date format.` };
+  }
+  if (start && expiry && expiry <= start) {
+    return { ok: false, error: `${label}: Offer expiry date must be later than start date.` };
+  }
+
+  return {
+    ok: true,
+    mrp: Number(mrpNum.toFixed(2)),
+    offer_price: Number(offerNum.toFixed(2)),
+    discount_percentage: Math.max(1, Math.round(((mrpNum - offerNum) / mrpNum) * 100)),
+    offer_start_date: start,
+    offer_expiry_date: expiry,
+    offer_enabled: offerEnabled === undefined || offerEnabled === null ? true : Boolean(offerEnabled),
+  };
+}
+
 export function tierForLifetimePoints(lifetimePoints) {
   if (lifetimePoints >= 3500) return 'platinum';
   if (lifetimePoints >= 1500) return 'gold';
@@ -63,7 +210,12 @@ export function computeSinglePromoDiscount(promo, resolvedItems, discountBaseSub
         const productEligible = targetIds.length === 0 || targetIds.includes(entry.product.id);
         const categoryEligible = !promo.category_id || entry.product.category_id === promo.category_id;
         if (!productEligible || !categoryEligible) continue;
-        const unitPrice = entry.variant ? Number(entry.variant.offer_price) : Number(entry.product.offer_price);
+        const unitPrice =
+          entry.unitPrice !== undefined
+            ? Number(entry.unitPrice)
+            : entry.variant
+              ? Number(entry.variant.selling_price ?? entry.variant.offer_price)
+              : Number(entry.product.selling_price ?? entry.product.offer_price);
         const freeUnits = Math.floor(entry.qty / groupSize) * getQty;
         raw += freeUnits * unitPrice;
       }

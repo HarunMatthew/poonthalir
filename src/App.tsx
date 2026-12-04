@@ -6,7 +6,7 @@ import { CustomerAuthProvider } from './context/CustomerAuthContext';
 import { CartProvider } from './context/CartContext';
 import { WishlistProvider } from './context/WishlistContext';
 import { StorefrontProvider } from './context/StorefrontContext';
-import { INTRO_SESSION_KEY, IntroScreen } from './components/IntroScreen';
+import { IntroScreen } from './components/IntroScreen';
 import { StorefrontPage } from './pages/StorefrontPage';
 import { OffersPage } from './pages/OffersPage';
 import { ProductsPage } from './pages/ProductsPage';
@@ -33,9 +33,14 @@ function PageLoader() {
   );
 }
 
+// In-memory per-page-load guard: resets on every browser open/refresh,
+// but prevents duplicate or replayed animations during internal SPA navigation.
+let introStartedThisPageLoad = false;
+
 function shouldPlayIntroOnLoad(): boolean {
   try {
     if (typeof window === 'undefined') return false;
+    if (introStartedThisPageLoad) return false;
     if (window.location.pathname.startsWith('/pay/')) return false;
     if (
       window.location.pathname === '/contact' ||
@@ -50,7 +55,8 @@ function shouldPlayIntroOnLoad(): boolean {
     if (/bot|crawl|spider|headless|lighthouse|cashfree|slurp|bingpreview/i.test(navigator.userAgent || '')) {
       return false;
     }
-    return window.sessionStorage.getItem(INTRO_SESSION_KEY) !== '1';
+    introStartedThisPageLoad = true;
+    return true;
   } catch {
     return false;
   }
@@ -60,21 +66,11 @@ function CustomerRoutes() {
   const [showIntro, setShowIntro] = useState<boolean>(() => shouldPlayIntroOnLoad());
 
   const handleIntroComplete = useCallback(() => {
-    try {
-      window.sessionStorage.setItem(INTRO_SESSION_KEY, '1');
-    } catch {
-      // Ignore storage restrictions; still dismiss intro cleanly
-    }
     setShowIntro(false);
   }, []);
 
   useEffect(() => {
     if (!showIntro) return;
-    try {
-      window.sessionStorage.setItem(INTRO_SESSION_KEY, '1');
-    } catch {
-      // Ignore storage errors
-    }
     // Fail-safe guard so the homepage is never blocked
     const failSafeTimer = window.setTimeout(() => {
       setShowIntro(false);

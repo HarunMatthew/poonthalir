@@ -34,6 +34,7 @@ import {
   formatCurrency,
   formatDateFriendly,
   formatWeightLabel,
+  getEffectiveProductPricing,
   getIstDateIso,
   getLocalizedProductName,
   isValidIndianMobile,
@@ -261,7 +262,7 @@ export function CheckoutPage() {
         customer_name: customerName.trim(),
         customer_mobile: cleanMobileDigits(customerMobile),
         items: items.map((i) => {
-          const unitOffer = i.variant ? i.variant.offer_price : i.product.offer_price;
+          const unitOffer = getEffectiveProductPricing(i.product, i.variant).sellingPrice;
           const packLabel = i.variant ? i.variant.variant_name : i.product.quantity_label;
           return {
             product_name: getLocalizedProductName(i.product, currentLang),
@@ -317,26 +318,26 @@ export function CheckoutPage() {
 
   return (
     <CustomerLayout>
-      <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8 py-8 sm:py-12">
-        <div className="mb-8">
-          <span className="inline-flex items-center gap-2 rounded-full bg-[#151515] border border-[#D4AF37]/35 px-3.5 py-1 text-xs font-semibold text-[#F5D76E]">
+      <div className="mx-auto max-w-6xl px-3 sm:px-6 lg:px-8 py-4 sm:py-12">
+        <div className="mb-4 sm:mb-8">
+          <span className="inline-flex items-center gap-1.5 sm:gap-2 rounded-full bg-[#151515] border border-[#D4AF37]/35 px-3 sm:px-3.5 py-0.5 sm:py-1 text-[11px] sm:text-xs font-semibold text-[#F5D76E]">
             <Store className="h-3.5 w-3.5 text-[#D4AF37]" />
             {t('checkout.badge')}
           </span>
-          <h1 className="mt-3 font-display text-3xl sm:text-4xl font-bold text-white">{t('checkout.title')}</h1>
-          <p className="mt-1 text-sm text-[#BDBDBD]">{t('checkout.subtitle')}</p>
+          <h1 className="mt-2 sm:mt-3 font-display text-2xl sm:text-4xl font-bold text-white">{t('checkout.title')}</h1>
+          <p className="mt-0.5 sm:mt-1 text-xs sm:text-sm text-[#BDBDBD]">{t('checkout.subtitle')}</p>
         </div>
 
-        <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-8 items-start">
-          <div className="lg:col-span-7 space-y-6 min-w-0 w-full">
+        <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-8 items-start">
+          <div className="lg:col-span-7 space-y-3.5 sm:space-y-6 min-w-0 w-full">
             {/* Step 1: Pickup Date */}
-            <section className="luxury-card rounded-2xl p-4 sm:p-6 min-w-0 w-full overflow-hidden">
-              <h2 className="flex items-center gap-2 text-lg font-bold text-white">
-                <Calendar className="h-5 w-5 text-[#D4AF37]" />
+            <section className="luxury-card rounded-2xl p-3.5 sm:p-6 min-w-0 w-full overflow-hidden">
+              <h2 className="flex items-center gap-2 text-base sm:text-lg font-bold text-white">
+                <Calendar className="h-4 w-4 sm:h-5 sm:w-5 text-[#D4AF37]" />
                 {t('checkout.step1')}
               </h2>
-              <p className="mt-1 text-xs text-[#BDBDBD]">{t('checkout.step1Desc', { days: advanceDays })}</p>
-              <div className="mt-4 grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-2.5">
+              <p className="mt-0.5 sm:mt-1 text-[11px] sm:text-xs text-[#BDBDBD]">{t('checkout.step1Desc', { days: advanceDays })}</p>
+              <div className="mt-2.5 sm:mt-4 grid grid-cols-2 sm:grid-cols-4 gap-1.5 sm:gap-2.5">
                 {dateOptions.map((opt) => {
                   const active = pickupDate === opt.date;
                   return (
@@ -345,7 +346,7 @@ export function CheckoutPage() {
                       type="button"
                       disabled={opt.isHoliday}
                       onClick={() => setPickupDate(opt.date)}
-                      className={`min-w-0 rounded-xl p-2.5 sm:p-3 text-left border transition-all ${
+                      className={`min-w-0 rounded-xl p-2 sm:p-3 text-left border transition-all ${
                         opt.isHoliday
                           ? 'bg-red-500/5 border-red-500/20 text-red-300/60 cursor-not-allowed'
                           : active
@@ -364,24 +365,24 @@ export function CheckoutPage() {
             </section>
 
             {/* Step 2: Pickup Slot */}
-            <section className="luxury-card rounded-2xl p-5 sm:p-6">
-              <h2 className="flex items-center gap-2 text-lg font-bold text-white">
-                <Clock className="h-5 w-5 text-[#D4AF37]" />
+            <section className="luxury-card rounded-2xl p-3.5 sm:p-6">
+              <h2 className="flex items-center gap-2 text-base sm:text-lg font-bold text-white">
+                <Clock className="h-4 w-4 sm:h-5 sm:w-5 text-[#D4AF37]" />
                 {t('checkout.step2')}
               </h2>
-              <p className="mt-1 text-xs text-[#BDBDBD]">{t('checkout.step2Desc')}</p>
+              <p className="mt-0.5 sm:mt-1 text-[11px] sm:text-xs text-[#BDBDBD]">{t('checkout.step2Desc')}</p>
               {slotsLoading ? (
-                <div className="mt-4 grid sm:grid-cols-2 gap-3">
-                  {Array.from({ length: 4 }).map((_, i) => <div key={i} className="h-16 rounded-xl bg-white/5 animate-pulse" />)}
+                <div className="mt-2.5 sm:mt-4 grid sm:grid-cols-2 gap-2 sm:gap-3">
+                  {Array.from({ length: 4 }).map((_, i) => <div key={i} className="h-14 sm:h-16 rounded-xl bg-white/5 animate-pulse" />)}
                 </div>
               ) : slotsError ? (
-                <div className="mt-4 rounded-xl bg-red-500/10 border border-red-500/30 p-4 text-xs text-red-300">{slotsError}</div>
+                <div className="mt-2.5 sm:mt-4 rounded-xl bg-red-500/10 border border-red-500/30 p-3 sm:p-4 text-xs text-red-300">{slotsError}</div>
               ) : isHolidayDate ? (
-                <div className="mt-4 rounded-xl bg-red-500/10 border border-red-500/30 p-4 text-sm text-red-300">
+                <div className="mt-2.5 sm:mt-4 rounded-xl bg-red-500/10 border border-red-500/30 p-3 sm:p-4 text-xs sm:text-sm text-red-300">
                   {t('checkout.storeClosedDate', { date: pickupDate, reason: holidayReason || t('checkout.closed') })}
                 </div>
               ) : (
-                <div className="mt-4 grid sm:grid-cols-2 gap-3">
+                <div className="mt-2.5 sm:mt-4 grid sm:grid-cols-2 gap-2 sm:gap-3">
                   {slots.map((slot) => {
                     const selected = selectedSlotId === slot.id;
                     const disabled = !slot.is_available;
@@ -391,7 +392,7 @@ export function CheckoutPage() {
                         type="button"
                         disabled={disabled}
                         onClick={() => setSelectedSlotId(slot.id)}
-                        className={`rounded-xl p-3.5 text-left border transition-all ${
+                        className={`rounded-xl p-2.5 sm:p-3.5 text-left border transition-all ${
                           disabled
                             ? 'bg-[#0B0B0B]/50 border-white/10 text-[#BDBDBD]/45 cursor-not-allowed'
                             : selected
@@ -414,16 +415,16 @@ export function CheckoutPage() {
             </section>
 
             {/* Step 3: Contact + Loyalty & Promo */}
-            <section className="luxury-card rounded-2xl p-5 sm:p-6 space-y-4">
-              <h2 className="flex items-center gap-2 text-lg font-bold text-white">
-                <User className="h-5 w-5 text-[#D4AF37]" />
+            <section className="luxury-card rounded-2xl p-3.5 sm:p-6 space-y-3 sm:space-y-4">
+              <h2 className="flex items-center gap-2 text-base sm:text-lg font-bold text-white">
+                <User className="h-4 w-4 sm:h-5 sm:w-5 text-[#D4AF37]" />
                 {t('checkout.step3')}
               </h2>
-              <p className="text-xs text-[#BDBDBD]">{t('checkout.step3Desc')}</p>
+              <p className="text-[11px] sm:text-xs text-[#BDBDBD]">{t('checkout.step3Desc')}</p>
 
-              <div className="grid sm:grid-cols-2 gap-4">
+              <div className="grid sm:grid-cols-2 gap-3 sm:gap-4">
                 <div>
-                  <label htmlFor="guest-name" className="block text-xs font-semibold uppercase tracking-wider text-[#D4AF37] mb-1.5">
+                  <label htmlFor="guest-name" className="block text-[11px] sm:text-xs font-semibold uppercase tracking-wider text-[#D4AF37] mb-1 sm:mb-1.5">
                     {t('checkout.fullName')}
                   </label>
                   <input
@@ -433,15 +434,15 @@ export function CheckoutPage() {
                     value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
                     placeholder={t('checkout.fullNamePlaceholder')}
-                    className="w-full rounded-xl bg-[#0B0B0B] border border-[#D4AF37]/30 px-4 py-3 text-sm text-white"
+                    className="w-full rounded-xl bg-[#0B0B0B] border border-[#D4AF37]/30 px-3 sm:px-4 py-2 sm:py-3 text-sm text-white"
                   />
                 </div>
                 <div>
-                  <label htmlFor="guest-mobile" className="block text-xs font-semibold uppercase tracking-wider text-[#D4AF37] mb-1.5">
+                  <label htmlFor="guest-mobile" className="block text-[11px] sm:text-xs font-semibold uppercase tracking-wider text-[#D4AF37] mb-1 sm:mb-1.5">
                     {t('checkout.mobileNumber')}
                   </label>
                   <div className="relative flex items-center">
-                    <span className="absolute left-3.5 text-sm font-semibold text-[#D4AF37]">+91</span>
+                    <span className="absolute left-3 sm:left-3.5 text-sm font-semibold text-[#D4AF37]">+91</span>
                     <input
                       id="guest-mobile"
                       type="tel"
@@ -451,7 +452,7 @@ export function CheckoutPage() {
                       value={customerMobile}
                       onChange={(e) => setCustomerMobile(cleanMobileDigits(e.target.value))}
                       placeholder="9876543210"
-                      className="w-full rounded-xl bg-[#0B0B0B] border border-[#D4AF37]/30 pl-12 pr-4 py-3 text-sm text-white"
+                      className="w-full rounded-xl bg-[#0B0B0B] border border-[#D4AF37]/30 pl-11 sm:pl-12 pr-3 sm:pr-4 py-2 sm:py-3 text-sm text-white"
                     />
                   </div>
                   {customerMobile.length > 0 && !mobileValid && (
@@ -461,7 +462,7 @@ export function CheckoutPage() {
               </div>
 
               {/* Coupon & Optional Loyalty Program */}
-              <div className="rounded-xl bg-[#0B0B0B] border border-[#D4AF37]/25 p-4 space-y-3">
+              <div className="rounded-xl bg-[#0B0B0B] border border-[#D4AF37]/25 p-3 sm:p-4 space-y-2.5 sm:space-y-3">
                 <div className="flex flex-col sm:flex-row gap-2">
                   <div className="relative flex-1">
                     <Tag className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#D4AF37]" />
@@ -545,7 +546,7 @@ export function CheckoutPage() {
                 )}
               </div>
 
-              <label className="flex items-start gap-2.5 rounded-xl bg-[#0B0B0B] border border-[#D4AF37]/25 p-3.5 text-xs text-white cursor-pointer">
+              <label className="flex items-start gap-2 sm:gap-2.5 rounded-xl bg-[#0B0B0B] border border-[#D4AF37]/25 p-2.5 sm:p-3.5 text-xs text-white cursor-pointer">
                 <input type="checkbox" checked={whatsappConsent} onChange={(e) => setWhatsappConsent(e.target.checked)} className="h-4 w-4 accent-[#D4AF37] mt-0.5 shrink-0" />
                 <span className="flex items-center gap-1.5 leading-relaxed">
                   <MessageCircle className="h-4 w-4 text-[#D4AF37] shrink-0" />
@@ -554,24 +555,24 @@ export function CheckoutPage() {
               </label>
 
               <div>
-                <label htmlFor="guest-notes" className="block text-xs font-semibold uppercase tracking-wider text-[#D4AF37] mb-1.5">
+                <label htmlFor="guest-notes" className="block text-[11px] sm:text-xs font-semibold uppercase tracking-wider text-[#D4AF37] mb-1 sm:mb-1.5">
                   {t('checkout.orderNotes')}
                 </label>
-                <textarea id="guest-notes" rows={2} value={orderNotes} onChange={(e) => setOrderNotes(e.target.value)} placeholder={t('checkout.orderNotesPlaceholder')} className="w-full rounded-xl bg-[#0B0B0B] border border-[#D4AF37]/30 px-4 py-2.5 text-sm text-white" />
+                <textarea id="guest-notes" rows={2} value={orderNotes} onChange={(e) => setOrderNotes(e.target.value)} placeholder={t('checkout.orderNotesPlaceholder')} className="w-full rounded-xl bg-[#0B0B0B] border border-[#D4AF37]/30 px-3 sm:px-4 py-2 sm:py-2.5 text-sm text-white" />
               </div>
             </section>
 
             {/* Step 4: Payment */}
-            <section className="luxury-card rounded-2xl p-5 sm:p-6">
-              <h2 className="flex items-center gap-2 text-lg font-bold text-white">
-                <Wallet className="h-5 w-5 text-[#D4AF37]" />
+            <section className="luxury-card rounded-2xl p-3.5 sm:p-6">
+              <h2 className="flex items-center gap-2 text-base sm:text-lg font-bold text-white">
+                <Wallet className="h-4 w-4 sm:h-5 sm:w-5 text-[#D4AF37]" />
                 {t('checkout.step4')}
               </h2>
-              <div className="mt-3 space-y-3">
+              <div className="mt-2.5 sm:mt-3 space-y-2 sm:space-y-3">
                 <button
                   type="button"
                   onClick={() => setPaymentMethod('pay_at_store')}
-                  className={`w-full text-left rounded-xl p-4 flex items-start gap-3 border transition ${
+                  className={`w-full text-left rounded-xl p-3 sm:p-4 flex items-start gap-2.5 sm:gap-3 border transition ${
                     paymentMethod === 'pay_at_store' || !cashfreeEnabled
                       ? 'bg-[#0B0B0B] border-[#D4AF37]'
                       : 'bg-[#0B0B0B]/60 border-white/15 hover:border-[#D4AF37]/40'
@@ -593,7 +594,7 @@ export function CheckoutPage() {
                   <button
                     type="button"
                     onClick={() => setPaymentMethod('cashfree_upi')}
-                    className={`w-full text-left rounded-xl p-4 flex items-start gap-3 border transition ${
+                    className={`w-full text-left rounded-xl p-3 sm:p-4 flex items-start gap-2.5 sm:gap-3 border transition ${
                       paymentMethod === 'cashfree_upi'
                         ? 'bg-[#0B0B0B] border-[#D4AF37]'
                         : 'bg-[#0B0B0B]/60 border-white/15 hover:border-[#D4AF37]/40'
@@ -615,19 +616,19 @@ export function CheckoutPage() {
             </section>
           </div>
 
-          <aside className="lg:col-span-5 luxury-card rounded-2xl p-6 space-y-5 sticky top-28">
-            <h2 className="font-display text-2xl font-bold text-white">{t('checkout.reviewTitle')}</h2>
+          <aside className="lg:col-span-5 luxury-card rounded-2xl p-4 sm:p-6 space-y-3.5 sm:space-y-5 lg:sticky lg:top-28 min-w-0 w-full">
+            <h2 className="font-display text-xl sm:text-2xl font-bold text-white">{t('checkout.reviewTitle')}</h2>
 
-            <div className="max-h-64 overflow-y-auto space-y-3 pr-1">
+            <div className="max-h-56 sm:max-h-64 overflow-y-auto space-y-2.5 sm:space-y-3 pr-1">
               {items.map((item) => {
                 const { cartKey, product, variant, quantity } = item;
-                const unitOffer = variant ? variant.offer_price : product.offer_price;
+                const unitOffer = getEffectiveProductPricing(product, variant).sellingPrice;
                 const packLabel = formatWeightLabel(variant ? variant.variant_name : product.quantity_label, currentLang);
                 const img = variant?.image_url || product.image_url || '/images/products/rice.jpg';
                 return (
-                  <div key={cartKey} className="flex items-center justify-between gap-3 text-sm">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <img src={img} alt={getLocalizedProductName(product, currentLang)} className="h-11 w-11 rounded-lg object-cover border border-[#D4AF37]/20 shrink-0" />
+                  <div key={cartKey} className="flex items-center justify-between gap-2.5 sm:gap-3 text-xs sm:text-sm">
+                    <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                      <img src={img} alt={getLocalizedProductName(product, currentLang)} className="h-9 w-9 sm:h-11 sm:w-11 rounded-lg object-cover border border-[#D4AF37]/20 shrink-0" />
                       <div className="min-w-0">
                         <p className="font-medium text-white truncate">{getLocalizedProductName(product, currentLang)}</p>
                         <p className="text-xs text-[#BDBDBD]">
@@ -641,7 +642,7 @@ export function CheckoutPage() {
               })}
             </div>
 
-            <div className="space-y-2 text-sm border-y border-white/10 py-4">
+            <div className="space-y-1.5 sm:space-y-2 text-xs sm:text-sm border-y border-white/10 py-3 sm:py-4">
               <div className="flex justify-between text-[#BDBDBD]">
                 <span>{t('checkout.subtotal', { count: totalItems })}</span>
                 <span>{formatCurrency(subtotal)}</span>
@@ -668,9 +669,9 @@ export function CheckoutPage() {
               </div>
             </div>
 
-            <div className="flex items-baseline justify-between">
-              <span className="text-base font-semibold text-white">{t('checkout.payableAtStore')}</span>
-              <span className="text-2xl font-bold text-[#F5D76E]">{formatCurrency(finalTotal)}</span>
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-sm sm:text-base font-semibold text-white">{t('checkout.payableAtStore')}</span>
+              <span className="text-xl sm:text-2xl font-bold text-[#F5D76E]">{formatCurrency(finalTotal)}</span>
             </div>
 
             {evalRes?.loyalty && evalRes.loyalty.estimated_points_earned > 0 && (
@@ -679,7 +680,7 @@ export function CheckoutPage() {
               </p>
             )}
 
-            <div className="rounded-xl bg-[#0B0B0B] border border-[#D4AF37]/25 p-3.5 text-xs text-[#BDBDBD] space-y-1">
+            <div className="rounded-xl bg-[#0B0B0B] border border-[#D4AF37]/25 p-2.5 sm:p-3.5 text-xs text-[#BDBDBD] space-y-1">
               <p className="flex items-center gap-1.5 font-semibold text-white">
                 <MapPin className="h-3.5 w-3.5 text-[#D4AF37]" />
                 {t('checkout.pickupLocation')}
@@ -697,7 +698,7 @@ export function CheckoutPage() {
             <button
               type="submit"
               disabled={submitting || !selectedSlotId || isHolidayDate || belowMinimum}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#D4AF37] px-6 py-4 text-sm font-bold uppercase tracking-wider text-[#0B0B0B] hover:bg-[#F5D76E] disabled:opacity-50"
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#D4AF37] px-4 sm:px-6 py-3 sm:py-4 text-xs sm:text-sm font-bold uppercase tracking-wider text-[#0B0B0B] hover:bg-[#F5D76E] disabled:opacity-50"
             >
               <ShieldCheck className="h-4 w-4" />
               {submitting

@@ -8,6 +8,7 @@ import {
   formatWeightLabel,
   getActiveVariants,
   getDefaultVariant,
+  getEffectiveProductPricing,
   getLocalizedProductCategoryName,
   getLocalizedProductName,
 } from '../lib/utils';
@@ -45,9 +46,12 @@ export function ProductCard({ product, onShare }: ProductCardProps) {
     : null;
 
   const displayImage = selectedVariant?.image_url || product.image_url || '/images/products/rice.jpg';
-  const displayMrp = selectedVariant ? selectedVariant.mrp_price : product.original_price;
-  const displayOffer = selectedVariant ? selectedVariant.offer_price : product.offer_price;
-  const displayDiscount = selectedVariant ? selectedVariant.discount_percentage : product.discount_percentage;
+  const pricing = getEffectiveProductPricing(product, selectedVariant);
+  const displayMrp = pricing.mrp;
+  const displaySelling = pricing.sellingPrice;
+  const displayDiscount = pricing.discountPercentage;
+  const isOfferActive = pricing.isOfferActive;
+  const offerStatus = pricing.offerStatus;
   const displayStock = selectedVariant ? selectedVariant.stock_quantity : product.stock_quantity;
   const rawLabel = selectedVariant ? selectedVariant.variant_name : product.quantity_label;
   const displayLabel = formatWeightLabel(rawLabel, i18n.language);
@@ -62,14 +66,14 @@ export function ProductCard({ product, onShare }: ProductCardProps) {
   const cartItem = items.find(
     (i) => i.product.id === product.id && (i.variant?.id || null) === (selectedVariant?.id || null)
   );
-  const savings = displayMrp - displayOffer;
+  const savings = isOfferActive ? Math.max(0, displayMrp - displaySelling) : 0;
   const outOfStock = displayStock <= 0;
 
   return (
-    <article className="group luxury-card gold-glow-hover rounded-2xl overflow-hidden flex flex-col">
+    <article className="group luxury-card gold-glow-hover rounded-2xl overflow-hidden flex flex-col h-full">
       <Link
         to={`/products/${product.id}`}
-        className="relative aspect-square w-full overflow-hidden bg-[#0E0E0E] block"
+        className="relative aspect-square w-full overflow-hidden bg-[#0E0E0E] block shrink-0"
       >
         <img
           src={displayImage}
@@ -80,17 +84,24 @@ export function ProductCard({ product, onShare }: ProductCardProps) {
 
         <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#151515]/85 via-transparent to-black/35" />
 
-        {displayDiscount > 0 && (
-          <div className="absolute top-2 left-2 sm:top-3 sm:left-3 rounded-full bg-[#D4AF37] px-2 sm:px-3 py-0.5 sm:py-1 text-[10px] sm:text-xs font-extrabold tracking-wide text-[#0B0B0B] shadow-lg">
+        {isOfferActive && displayDiscount > 0 && (
+          <div className="absolute top-2 left-2 sm:top-3 sm:left-3 max-w-[48%] truncate rounded-full bg-[#D4AF37] px-2 sm:px-3 py-0.5 sm:py-1 text-[10px] sm:text-xs font-extrabold tracking-wide text-[#0B0B0B] shadow-lg">
             {t('product.off', { percent: displayDiscount })}
           </div>
         )}
 
-        <div className="absolute top-2 right-2 sm:top-3 sm:right-3 flex flex-col items-end gap-1">
-          <div className="hidden sm:inline-flex items-center gap-1 rounded-full bg-[#0B0B0B]/85 border border-[#D4AF37]/40 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#F5D76E] backdrop-blur-sm">
-            <Tag className="h-2.5 w-2.5" />
-            {t(`product.dealTags.${product.deal_tag}`)}
-          </div>
+        <div className="absolute top-2 right-2 sm:top-3 sm:right-3 max-w-[48%] flex flex-col items-end gap-1">
+          {isOfferActive ? (
+            <div className="hidden sm:inline-flex max-w-full items-center gap-1 rounded-full bg-[#0B0B0B]/85 border border-[#D4AF37]/40 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#F5D76E] backdrop-blur-sm">
+              <Tag className="h-2.5 w-2.5 shrink-0" />
+              <span className="truncate">{t(`product.dealTags.${product.deal_tag}`)}</span>
+            </div>
+          ) : offerStatus === 'upcoming' ? (
+            <div className="hidden sm:inline-flex max-w-full items-center gap-1 rounded-full bg-[#0B0B0B]/85 border border-sky-400/40 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-sky-300 backdrop-blur-sm">
+              <Tag className="h-2.5 w-2.5 shrink-0" />
+              <span className="truncate">Upcoming Offer</span>
+            </div>
+          ) : null}
           {(product.rating_count || 0) > 0 && (
             <div className="inline-flex items-center gap-0.5 sm:gap-1 rounded-full bg-[#0B0B0B]/90 border border-emerald-500/40 px-1.5 sm:px-2 py-0.5 text-[10px] font-bold text-emerald-300">
               <Star className="h-2.5 w-2.5 fill-current" />
@@ -151,12 +162,12 @@ export function ProductCard({ product, onShare }: ProductCardProps) {
           )}
         </div>
 
-        <span className="absolute bottom-2 left-2 sm:bottom-3 sm:left-3 rounded-lg bg-[#0B0B0B]/85 border border-white/10 px-2 sm:px-2.5 py-0.5 sm:py-1 text-[10px] sm:text-[11px] font-medium text-white backdrop-blur-sm max-w-[65%] truncate">
+        <span className="absolute bottom-2 left-2 sm:bottom-3 sm:left-3 rounded-lg bg-[#0B0B0B]/85 border border-white/10 px-2 sm:px-2.5 py-0.5 sm:py-1 text-[10px] sm:text-[11px] font-medium text-white backdrop-blur-sm max-w-[55%] truncate">
           {displayLabel}
         </span>
       </Link>
 
-      <div className="flex flex-1 flex-col p-2.5 sm:p-5">
+      <div className="flex flex-1 flex-col p-2 sm:p-5">
         <div className="flex items-center justify-between gap-1.5 text-[10px] sm:text-[11px] uppercase tracking-[0.12em] text-[#D4AF37] font-semibold">
           <span className="truncate">{product.brand}</span>
           {localizedCategory && (
@@ -166,7 +177,7 @@ export function ProductCard({ product, onShare }: ProductCardProps) {
 
         <Link
           to={`/products/${product.id}`}
-          className="mt-1 sm:mt-1.5 text-xs sm:text-lg font-semibold text-white leading-snug line-clamp-2 group-hover:text-[#F5D76E] transition-colors min-h-[2.4em]"
+          className="mt-1 sm:mt-1.5 text-xs sm:text-base font-semibold text-white leading-snug line-clamp-2 break-words group-hover:text-[#F5D76E] transition-colors min-h-[2.6em]"
         >
           {localizedName}
         </Link>
@@ -197,11 +208,11 @@ export function ProductCard({ product, onShare }: ProductCardProps) {
           </div>
         )}
 
-        <div className="mt-2 sm:mt-3 flex items-baseline gap-1.5 sm:gap-2.5 flex-wrap">
-          <span className="text-base sm:text-2xl font-bold text-[#F5D76E]">
-            {formatCurrency(displayOffer)}
+        <div className="mt-1.5 sm:mt-3 flex items-baseline gap-1 sm:gap-2.5 flex-wrap">
+          <span className="text-sm sm:text-2xl font-bold text-[#F5D76E]">
+            {formatCurrency(displaySelling)}
           </span>
-          {displayMrp > displayOffer && (
+          {isOfferActive && displayMrp > displaySelling && (
             <span className="text-[11px] sm:text-sm text-[#BDBDBD]/70 line-through">
               {formatCurrency(displayMrp)}
             </span>
@@ -223,28 +234,28 @@ export function ProductCard({ product, onShare }: ProductCardProps) {
           ) : (
             <span className="text-[#BDBDBD] truncate">{t('product.inStock', { label: displayLabel })}</span>
           )}
-          {product.deal_tag === 'limited_time' && displayExpiry && (
+          {isOfferActive && product.deal_tag === 'limited_time' && displayExpiry && (
             <OfferCountdown expiryDate={displayExpiry} />
           )}
         </div>
 
-        <div className="mt-auto pt-2.5 sm:pt-4">
+        <div className="mt-auto pt-2 sm:pt-4">
           {outOfStock ? (
             <Link
               to={`/products/${product.id}`}
-              className="w-full inline-flex items-center justify-center rounded-xl border border-amber-400/35 bg-[#0B0B0B] px-2.5 sm:px-4 py-2 sm:py-3 text-[11px] sm:text-xs font-bold uppercase tracking-wider text-amber-300 hover:bg-amber-400/10"
+              className="w-full inline-flex items-center justify-center rounded-lg sm:rounded-xl border border-amber-400/35 bg-[#0B0B0B] px-2 sm:px-4 py-1.5 sm:py-3 text-[10px] sm:text-xs font-bold uppercase tracking-wider text-amber-300 hover:bg-amber-400/10"
             >
               {t('product.notifyBtn')}
             </Link>
           ) : qtyInCart > 0 && cartItem ? (
-            <div className="flex items-center justify-between rounded-xl border border-[#D4AF37] bg-[#0B0B0B] p-0.5 sm:p-1">
+            <div className="flex items-center justify-between rounded-lg sm:rounded-xl border border-[#D4AF37] bg-[#0B0B0B] p-0.5 sm:p-1">
               <button
                 type="button"
                 onClick={() => updateQuantity(cartItem.cartKey, qtyInCart - 1)}
                 aria-label="Decrease quantity"
-                className="inline-flex h-8 w-8 sm:h-10 sm:w-10 items-center justify-center rounded-lg bg-[#151515] text-[#F5D76E] hover:bg-[#D4AF37] hover:text-[#0B0B0B] transition-colors shrink-0"
+                className="inline-flex h-7 w-7 sm:h-10 sm:w-10 items-center justify-center rounded-md sm:rounded-lg bg-[#151515] text-[#F5D76E] hover:bg-[#D4AF37] hover:text-[#0B0B0B] transition-colors shrink-0"
               >
-                <Minus className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                <Minus className="h-3 w-3 sm:h-4 sm:w-4" />
               </button>
               <span className="text-[11px] sm:text-sm font-bold text-[#F5D76E] px-1 text-center truncate">
                 {qtyInCart}
@@ -253,18 +264,18 @@ export function ProductCard({ product, onShare }: ProductCardProps) {
                 type="button"
                 onClick={() => updateQuantity(cartItem.cartKey, qtyInCart + 1)}
                 aria-label="Increase quantity"
-                className="inline-flex h-8 w-8 sm:h-10 sm:w-10 items-center justify-center rounded-lg bg-[#D4AF37] text-[#0B0B0B] hover:bg-[#F5D76E] transition-colors shrink-0"
+                className="inline-flex h-7 w-7 sm:h-10 sm:w-10 items-center justify-center rounded-md sm:rounded-lg bg-[#D4AF37] text-[#0B0B0B] hover:bg-[#F5D76E] transition-colors shrink-0"
               >
-                <Plus className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                <Plus className="h-3 w-3 sm:h-4 sm:w-4" />
               </button>
             </div>
           ) : (
             <button
               type="button"
               onClick={() => addToCart(product, 1, selectedVariant)}
-              className="w-full inline-flex items-center justify-center gap-1.5 sm:gap-2 rounded-xl bg-[#D4AF37] px-2.5 sm:px-4 py-2 sm:py-3 text-[11px] sm:text-sm font-bold text-[#0B0B0B] hover:bg-[#F5D76E] active:scale-[0.98] transition-all"
+              className="w-full inline-flex items-center justify-center gap-1 sm:gap-2 rounded-lg sm:rounded-xl bg-[#D4AF37] px-2 sm:px-4 py-1.5 sm:py-3 text-[11px] sm:text-sm font-bold text-[#0B0B0B] hover:bg-[#F5D76E] active:scale-[0.98] transition-all"
             >
-              <ShoppingBag className="h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0" />
+              <ShoppingBag className="h-3 w-3 sm:h-4 sm:w-4 shrink-0" />
               <span className="truncate">{t('product.addToCart')}</span>
             </button>
           )}

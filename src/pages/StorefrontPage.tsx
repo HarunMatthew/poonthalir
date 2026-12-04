@@ -22,7 +22,7 @@ import { ProductCard } from '../components/ProductCard';
 import { ContactSection } from '../components/ContactSection';
 import { useStorefront } from '../context/StorefrontContext';
 import { useWishlist } from '../context/WishlistContext';
-import { buildWhatsAppUrl, getLocalizedCategoryName, isProductAvailableForSale } from '../lib/utils';
+import { buildWhatsAppUrl, getLocalizedCategoryName, hasActiveProductOffer, isProductAvailableForSale, sortProductsAlphabetically } from '../lib/utils';
 
 const ICON_MAP: Record<string, LucideIcon> = {
   ShoppingBasket,
@@ -41,8 +41,8 @@ export function StorefrontPage() {
   const handleShare = useShareProduct();
 
   const availableProducts = useMemo(
-    () => products.filter((p) => isProductAvailableForSale(p)),
-    [products]
+    () => sortProductsAlphabetically(products.filter((p) => isProductAvailableForSale(p)), i18n.language),
+    [i18n.language, products]
   );
 
   const featuredProducts = useMemo(
@@ -51,7 +51,7 @@ export function StorefrontPage() {
   );
 
   const bestDeals = useMemo(
-    () => [...availableProducts].sort((a, b) => b.discount_percentage - a.discount_percentage).slice(0, 4),
+    () => availableProducts.filter((p) => hasActiveProductOffer(p)).slice(0, 4),
     [availableProducts]
   );
 
@@ -60,20 +60,23 @@ export function StorefrontPage() {
   const specialOffers = useMemo(
     () =>
       availableProducts
-        .filter((p) => ['todays_special', 'limited_time', 'super_saver'].includes(p.deal_tag))
+        .filter((p) => hasActiveProductOffer(p) && ['todays_special', 'limited_time', 'super_saver'].includes(p.deal_tag))
         .slice(0, 4),
     [availableProducts]
   );
 
   const popularRepeatBuys = useMemo(() => {
     const withSales = [...availableProducts].sort((a, b) => (b.sales_count || 0) - (a.sales_count || 0));
-    return withSales.slice(0, 4);
-  }, [availableProducts]);
+    return sortProductsAlphabetically(withSales.slice(0, 4), i18n.language);
+  }, [availableProducts, i18n.language]);
 
   const recentlyViewed = useMemo(() => {
     const map = new Map(availableProducts.map((p) => [p.id, p]));
-    return recentIds.map((id) => map.get(id)).filter((p): p is NonNullable<typeof p> => Boolean(p)).slice(0, 4);
-  }, [availableProducts, recentIds]);
+    return sortProductsAlphabetically(
+      recentIds.map((id) => map.get(id)).filter((p): p is NonNullable<typeof p> => Boolean(p)).slice(0, 4),
+      i18n.language
+    );
+  }, [availableProducts, i18n.language, recentIds]);
 
   const recommendedProducts = useMemo(() => {
     const recentCats = new Set(recentlyViewed.map((p) => p.category_id).filter(Boolean));

@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { CartItem, Product, ProductVariant } from '../types';
-import { getLocalizedProductName } from '../lib/utils';
+import { getEffectiveProductPricing, getLocalizedProductName } from '../lib/utils';
 import { useToast } from './ToastContext';
 
 const CART_SESSION_KEY = 'poonthalir_guest_cart_v2';
@@ -173,11 +173,10 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     let subtotal = 0;
     let totalMrp = 0;
     for (const item of items) {
-      const unitOffer = item.variant ? Number(item.variant.offer_price) : Number(item.product.offer_price);
-      const unitMrp = item.variant ? Number(item.variant.mrp_price) : Number(item.product.original_price);
+      const pricing = getEffectiveProductPricing(item.product, item.variant);
       totalItems += item.quantity;
-      subtotal += unitOffer * item.quantity;
-      totalMrp += unitMrp * item.quantity;
+      subtotal += pricing.sellingPrice * item.quantity;
+      totalMrp += pricing.mrp * item.quantity;
     }
     subtotal = Number(subtotal.toFixed(2));
     totalMrp = Number(totalMrp.toFixed(2));

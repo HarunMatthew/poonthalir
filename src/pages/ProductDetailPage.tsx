@@ -39,12 +39,13 @@ import {
   formatWeightLabel,
   getActiveVariants,
   getDefaultVariant,
+  getEffectiveProductPricing,
   getLocalizedProductCategoryName,
   getLocalizedProductDescription,
   getLocalizedProductName,
-  isOfferExpired,
   isProductAvailableForSale,
   isValidIndianMobile,
+  sortProductsAlphabetically,
 } from '../lib/utils';
 import type { AppLanguage, ProductReview } from '../types';
 
@@ -106,28 +107,29 @@ export function ProductDetailPage() {
 
   const frequentlyBoughtTogether = useMemo(() => {
     if (!product) return [];
-    return products
-      .filter(
+    return sortProductsAlphabetically(
+      products.filter(
         (p) =>
           p.id !== product.id &&
           isProductAvailableForSale(p) &&
           p.category_id !== product.category_id
-      )
-      .slice(0, 3);
-  }, [products, product]);
+      ),
+      i18n.language
+    ).slice(0, 3);
+  }, [i18n.language, products, product]);
 
   const related = useMemo(() => {
     if (!product) return [];
-    return products
-      .filter(
+    return sortProductsAlphabetically(
+      products.filter(
         (p) =>
           p.id !== product.id &&
           p.is_published &&
-          !isOfferExpired(p) &&
           p.category_id === product.category_id
-      )
-      .slice(0, 4);
-  }, [products, product]);
+      ),
+      i18n.language
+    ).slice(0, 4);
+  }, [i18n.language, products, product]);
 
   if (loading) {
     return (
@@ -154,9 +156,12 @@ export function ProductDetailPage() {
   }
 
   const displayImage = selectedVariant?.image_url || product.image_url || '/images/products/rice.jpg';
-  const displayMrp = selectedVariant ? selectedVariant.mrp_price : product.original_price;
-  const displayOffer = selectedVariant ? selectedVariant.offer_price : product.offer_price;
-  const displayDiscount = selectedVariant ? selectedVariant.discount_percentage : product.discount_percentage;
+  const pricing = getEffectiveProductPricing(product, selectedVariant);
+  const displayMrp = pricing.mrp;
+  const displaySelling = pricing.sellingPrice;
+  const displayDiscount = pricing.discountPercentage;
+  const isOfferActive = pricing.isOfferActive;
+  const offerStatus = pricing.offerStatus;
   const displayStock = selectedVariant ? selectedVariant.stock_quantity : product.stock_quantity;
   const rawLabel = selectedVariant ? selectedVariant.variant_name : product.quantity_label;
   const displayLabel = formatWeightLabel(rawLabel, i18n.language);
@@ -167,9 +172,9 @@ export function ProductDetailPage() {
   const localizedCategory = getLocalizedProductCategoryName(product, i18n.language);
   const wishlisted = isWishlisted(product.id);
   const comparing = isComparing(product.id);
-  const available = product.is_published && !isOfferExpired(product) && displayStock > 0 && (!product.has_variants || Boolean(selectedVariant));
+  const available = product.is_published && displayStock > 0 && (!product.has_variants || Boolean(selectedVariant));
   const inCartQty = getItemQuantity(product.id, selectedVariant?.id || null);
-  const savings = displayMrp - displayOffer;
+  const savings = isOfferActive ? Math.max(0, displayMrp - displaySelling) : 0;
   const showAlertOptIn = displayStock <= product.low_stock_threshold;
 
   const handleAlertSubmit = async (e: React.FormEvent) => {
@@ -223,8 +228,11 @@ export function ProductDetailPage() {
   };
 
   const fbtBundlePrice =
-    displayOffer +
-    frequentlyBoughtTogether.reduce((s, p) => s + (getDefaultVariant(p)?.offer_price || p.offer_price), 0);
+    displaySelling +
+    frequentlyBoughtTogether.reduce((s, p) => {
+      const defVar = getDefaultVariant(p);
+      return s + getEffectiveProductPricing(p, defVar).sellingPrice;
+    }, 0);
 
   return (
     <CustomerLayout>
@@ -294,6 +302,7 @@ export function ProductDetailPage() {
                     const selected = selectedVariant?.id === v.id;
                     const out = v.stock_quantity <= 0;
                     const vLabel = formatWeightLabel(v.variant_name, i18n.language);
+                    const vPricing = getEffectiveProductPricing(product, v);
                     return (
                       <button
                         key={v.id}
@@ -317,11 +326,11 @@ export function ProductDetailPage() {
                         </div>
                         <div className="mt-1 flex items-baseline gap-1.5">
                           <span className={`text-sm font-bold ${selected ? 'text-[#0B0B0B]' : 'text-[#F5D76E]'}`}>
-                            {formatCurrency(v.offer_price)}
+                            {formatCurrency(vPricing.sellingPrice)}
                           </span>
-                          {v.mrp_price > v.offer_price && (
+                          {vPricing.isOfferActive && vPricing.mrp > vPricing.sellingPrice && (
                             <span className={`text-[11px] line-through ${selected ? 'text-[#0B0B0B]/65' : 'text-[#BDBDBD]/70'}`}>
-                              {formatCurrency(v.mrp_price)}
+                              {formatCurrency(vPricing.mrp)}
                             </span>
                           )}
                         </div>
@@ -336,16 +345,21 @@ export function ProductDetailPage() {
             )}
 
             <div className="luxury-card rounded-2xl p-5 space-y-2">
-              <div className="flex items-baseline gap-3">
-                <span className="text-3xl font-bold text-[#F5D76E]">{formatCurrency(displayOffer)}</span>
-                {displayMrp > displayOffer && (
+              <div className="flex items-baseline gap-3 flex-wrap">
+                <span className="text-3xl font-bold text-[#F5D76E]">{formatCurrency(displaySelling)}</span>
+                {isOfferActive && displayMrp > displaySelling && (
                   <span className="text-base text-[#BDBDBD]/70 line-through">
                     {t('product.mrp', { price: formatCurrency(displayMrp) })}
                   </span>
                 )}
-                {displayDiscount > 0 && (
+                {isOfferActive && displayDiscount > 0 && (
                   <span className="rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-0.5 text-xs font-bold text-emerald-400">
                     {t('product.off', { percent: displayDiscount })}
+                  </span>
+                )}
+                {offerStatus === 'upcoming' && (
+                  <span className="rounded-full bg-sky-500/15 border border-sky-500/30 px-2.5 py-0.5 text-xs font-bold text-sky-300">
+                    Upcoming Offer
                   </span>
                 )}
               </div>
@@ -355,10 +369,16 @@ export function ProductDetailPage() {
                 </p>
               )}
               <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs text-[#BDBDBD]">
-                <span className="inline-flex items-center gap-1.5">
-                  <CalendarClock className="h-3.5 w-3.5 text-[#D4AF37]" />
-                  {t('product.validTill', { date: formatDateShort(displayExpiry) })}
-                </span>
+                {isOfferActive && displayExpiry ? (
+                  <span className="inline-flex items-center gap-1.5">
+                    <CalendarClock className="h-3.5 w-3.5 text-[#D4AF37]" />
+                    {t('product.validTill', { date: formatDateShort(displayExpiry) })}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 text-[#BDBDBD]/80">
+                    MRP: {formatCurrency(displayMrp)}
+                  </span>
+                )}
                 <span className="font-semibold text-white">
                   {displayStock > 0 ? t('product.inStockPickup', { count: displayStock, label: displayLabel }) : t('product.outOfStock')}
                 </span>
@@ -400,7 +420,7 @@ export function ProductDetailPage() {
                 {/* Mobile Sticky Purchase Bar */}
                 <div className="fixed bottom-safe-offset inset-x-0 z-30 lg:hidden bg-[#151515]/95 backdrop-blur-xl border-t border-[#D4AF37]/35 px-3 py-2.5 flex items-center justify-between gap-2 shadow-2xl no-print">
                   <div className="min-w-0">
-                    <p className="text-sm font-bold text-[#F5D76E] leading-tight">{formatCurrency(displayOffer)}</p>
+                    <p className="text-sm font-bold text-[#F5D76E] leading-tight">{formatCurrency(displaySelling)}</p>
                     <p className="text-[10px] text-[#BDBDBD] truncate">{displayLabel}</p>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
@@ -509,7 +529,7 @@ export function ProductDetailPage() {
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               <a
-                href={buildWhatsAppUrl(settings.whatsapp_number, `${localizedName} (${displayLabel})`, displayOffer, i18n.language)}
+                href={buildWhatsAppUrl(settings.whatsapp_number, `${localizedName} (${displayLabel})`, displaySelling, i18n.language)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#D4AF37]/40 bg-[#151515] px-3 py-3 text-xs font-semibold text-[#F5D76E]"
@@ -518,7 +538,7 @@ export function ProductDetailPage() {
                 {t('common.whatsapp')}
               </a>
               <a
-                href={buildWhatsAppShareUrl(`${localizedName} (${displayLabel}) — ₹${displayOffer} at ${settings.store_name}: ${window.location.href}`)}
+                href={buildWhatsAppShareUrl(`${localizedName} (${displayLabel}) — ₹${displaySelling} at ${settings.store_name}: ${window.location.href}`)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-3 text-xs font-semibold text-emerald-300"
@@ -667,7 +687,7 @@ export function ProductDetailPage() {
             <h2 className="font-display text-2xl sm:text-3xl font-bold text-white mb-6">
               {t('product.moreFrom', { category: localizedCategory })}
             </h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-5">
               {related.map((p) => (
                 <ProductCard key={p.id} product={p} onShare={handleShare} />
               ))}

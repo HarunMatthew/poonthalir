@@ -6,10 +6,12 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import cors from 'cors';
 import {
+  computeOfferPricing,
   evaluateCartPricing,
   generateReferralCode,
   normalizePromo,
   tierForLifetimePoints,
+  validateOfferInput,
 } from './helpers.mjs';
 import { createDatabase } from './db.mjs';
 import { initSchema, seedInitialData } from './initDb.mjs';
@@ -25,6 +27,7 @@ import {
   normalizeIndianE164,
   renderTemplateBody,
 } from './whatsappService.mjs';
+import { translateProductNameServer } from './translateService.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -257,7 +260,15 @@ function normalizeCategory(row) {
   return { ...row, is_active: Boolean(row.is_active) };
 }
 
-function normalizeVariant(row, includeAdminFields = false) {
+function normalizeVariant(row, includeAdminFields = false, todayIst = getIstNow().date) {
+  const offerPricing = computeOfferPricing({
+    mrp: row.mrp_price,
+    offerPrice: row.offer_price,
+    offerStartDate: row.offer_start_date,
+    offerExpiryDate: row.offer_expiry_date,
+    offerEnabled: row.offer_enabled !== undefined && row.offer_enabled !== null ? Boolean(row.offer_enabled) : true,
+    todayIst,
+  });
   const base = {
     id: row.id,
     product_id: row.product_id,
@@ -266,7 +277,11 @@ function normalizeVariant(row, includeAdminFields = false) {
     weight_unit: row.weight_unit,
     mrp_price: Number(row.mrp_price),
     offer_price: Number(row.offer_price),
-    discount_percentage: Number(row.discount_percentage),
+    selling_price: offerPricing.selling_price,
+    is_offer_active: offerPricing.is_offer_active,
+    offer_status: offerPricing.offer_status,
+    offer_enabled: offerPricing.offer_enabled,
+    discount_percentage: offerPricing.discount_percentage,
     stock_quantity: Number(row.stock_quantity),
     low_stock_threshold: Number(row.low_stock_threshold ?? 10),
     sku: row.sku,
@@ -288,6 +303,7 @@ function normalizeVariant(row, includeAdminFields = false) {
 
 async function hydrateProducts(products, { onlyActiveVariants = false, includeAdminFields = false } = {}) {
   if (!products.length) return [];
+  const todayIst = getIstNow().date;
   const allVariants = onlyActiveVariants
     ? await db.all('SELECT * FROM product_variants WHERE is_active = 1 ORDER BY display_order ASC, mrp_price DESC')
     : await db.all('SELECT * FROM product_variants ORDER BY display_order ASC, mrp_price DESC');
@@ -295,7 +311,7 @@ async function hydrateProducts(products, { onlyActiveVariants = false, includeAd
   const variantsByProduct = {};
   for (const v of allVariants) {
     if (!variantsByProduct[v.product_id]) variantsByProduct[v.product_id] = [];
-    variantsByProduct[v.product_id].push(normalizeVariant(v, includeAdminFields));
+    variantsByProduct[v.product_id].push(normalizeVariant(v, includeAdminFields, todayIst));
   }
 
   const reviewMap = Object.fromEntries(
@@ -321,6 +337,14 @@ async function hydrateProducts(products, { onlyActiveVariants = false, includeAd
 
   return products.map((row) => {
     const rev = reviewMap[row.id];
+    const offerPricing = computeOfferPricing({
+      mrp: row.original_price,
+      offerPrice: row.offer_price,
+      offerStartDate: row.offer_start_date,
+      offerExpiryDate: row.offer_expiry_date,
+      offerEnabled: row.offer_enabled !== undefined && row.offer_enabled !== null ? Boolean(row.offer_enabled) : true,
+      todayIst,
+    });
     const obj = {
       id: row.id,
       name: row.name,
@@ -348,7 +372,11 @@ async function hydrateProducts(products, { onlyActiveVariants = false, includeAd
       image_url: row.image_url,
       original_price: Number(row.original_price),
       offer_price: Number(row.offer_price),
-      discount_percentage: Number(row.discount_percentage),
+      selling_price: offerPricing.selling_price,
+      is_offer_active: offerPricing.is_offer_active,
+      offer_status: offerPricing.offer_status,
+      offer_enabled: offerPricing.offer_enabled,
+      discount_percentage: offerPricing.discount_percentage,
       offer_start_date: row.offer_start_date,
       offer_expiry_date: row.offer_expiry_date,
       deal_tag: row.deal_tag,
@@ -509,28 +537,38 @@ async function saveProductVariants(productId, variantsInput, executor = db) {
     INSERT INTO product_variants (
       id, product_id, variant_name, weight_value, weight_unit,
       mrp_price, offer_price, cost_price, discount_percentage, stock_quantity, low_stock_threshold,
-      sku, barcode, expiry_date, image_url, offer_start_date, offer_expiry_date,
+      sku, barcode, expiry_date, image_url, offer_start_date, offer_expiry_date, offer_enabled,
       is_active, display_order
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `;
 
   const updateSql = `
     UPDATE product_variants SET
       variant_name = ?, weight_value = ?, weight_unit = ?,
       mrp_price = ?, offer_price = ?, cost_price = ?, discount_percentage = ?, stock_quantity = ?, low_stock_threshold = ?,
-      sku = ?, barcode = ?, expiry_date = ?, image_url = ?, offer_start_date = ?, offer_expiry_date = ?,
+      sku = ?, barcode = ?, expiry_date = ?, image_url = ?, offer_start_date = ?, offer_expiry_date = ?, offer_enabled = ?,
       is_active = ?, display_order = ?, updated_at = datetime('now')
     WHERE id = ? AND product_id = ?
   `;
 
   for (let idx = 0; idx < variantsInput.length; idx += 1) {
     const v = variantsInput[idx];
-    const mrp = Number(v.mrp_price);
-    const offer = Number(v.offer_price);
+    const vCheck = validateOfferInput({
+      mrp: v.mrp_price,
+      offerPrice: v.offer_price,
+      offerStartDate: v.offer_start_date,
+      offerExpiryDate: v.offer_expiry_date,
+      offerEnabled: v.offer_enabled,
+      label: `Variant "${v.variant_name || idx + 1}"`,
+    });
+    if (!vCheck.ok) throw new Error(vCheck.error);
+    const mrp = vCheck.mrp;
+    const offer = vCheck.offer_price;
     const cost = v.cost_price !== null && v.cost_price !== undefined && v.cost_price !== '' ? Number(v.cost_price) : null;
     const stock = Math.max(0, Math.floor(Number(v.stock_quantity ?? 0)));
     const lowThresh = Math.max(0, Math.floor(Number(v.low_stock_threshold ?? 10)));
-    const disc = Math.round(((mrp - offer) / mrp) * 100);
+    const disc = vCheck.discount_percentage;
+    const offerEnabledInt = vCheck.offer_enabled ? 1 : 0;
     const wVal = String(v.weight_value || '').trim();
     const wUnit = String(v.weight_unit || 'KG').trim().toUpperCase();
     const vName = String(v.variant_name || `${wVal} ${wUnit}`).trim();
@@ -545,8 +583,9 @@ async function saveProductVariants(productId, variantsInput, executor = db) {
         v.barcode ? String(v.barcode).trim() : null,
         v.expiry_date || null,
         v.image_url ? String(v.image_url).trim() : null,
-        v.offer_start_date || null,
-        v.offer_expiry_date || null,
+        vCheck.offer_start_date || null,
+        vCheck.offer_expiry_date || null,
+        offerEnabledInt,
         isAct,
         Number(v.display_order ?? idx + 1),
         v.id,
@@ -562,8 +601,9 @@ async function saveProductVariants(productId, variantsInput, executor = db) {
         v.barcode ? String(v.barcode).trim() : null,
         v.expiry_date || null,
         v.image_url ? String(v.image_url).trim() : null,
-        v.offer_start_date || null,
-        v.offer_expiry_date || null,
+        vCheck.offer_start_date || null,
+        vCheck.offer_expiry_date || null,
+        offerEnabledInt,
         isAct,
         Number(v.display_order ?? idx + 1)
       );
@@ -596,22 +636,41 @@ async function resolveCartItemsFromDb(items, todayIst, executor = db) {
       if (!variantId) throw new Error(`Please select a weight/pack variant for "${product.name}".`);
       const variant = await executor.get('SELECT * FROM product_variants WHERE id = ? AND product_id = ? AND is_active = 1', variantId, product.id);
       if (!variant) throw new Error(`Selected variant for "${product.name}" is no longer available.`);
-      if (variant.offer_expiry_date && variant.offer_expiry_date < todayIst) {
-        throw new Error(`Offer for "${product.name} (${variant.variant_name})" has expired.`);
-      }
       if (Number(variant.stock_quantity) < qty) {
         throw new Error(`Insufficient stock for "${product.name} (${variant.variant_name})". Only ${variant.stock_quantity} remaining.`);
       }
-      const lineTotal = Number((Number(variant.offer_price) * qty).toFixed(2));
+      const pricing = computeOfferPricing({
+        mrp: variant.mrp_price,
+        offerPrice: variant.offer_price,
+        offerStartDate: variant.offer_start_date,
+        offerExpiryDate: variant.offer_expiry_date,
+        offerEnabled: variant.offer_enabled !== undefined && variant.offer_enabled !== null ? Boolean(variant.offer_enabled) : true,
+        todayIst,
+      });
+      if (!(pricing.mrp > 0) || !(pricing.selling_price > 0)) {
+        throw new Error(`Invalid pricing configured for "${product.name} (${variant.variant_name})".`);
+      }
+      const lineTotal = Number((pricing.selling_price * qty).toFixed(2));
       subtotal = Number((subtotal + lineTotal).toFixed(2));
-      resolved.push({ product, variant, qty, lineTotal });
+      resolved.push({ product, variant, qty, unitMrp: pricing.mrp, unitPrice: pricing.selling_price, lineTotal });
     } else {
       if (Number(product.stock_quantity) < qty) {
         throw new Error(`Insufficient stock for "${product.name}". Only ${product.stock_quantity} remaining.`);
       }
-      const lineTotal = Number((Number(product.offer_price) * qty).toFixed(2));
+      const pricing = computeOfferPricing({
+        mrp: product.original_price,
+        offerPrice: product.offer_price,
+        offerStartDate: product.offer_start_date,
+        offerExpiryDate: product.offer_expiry_date,
+        offerEnabled: product.offer_enabled !== undefined && product.offer_enabled !== null ? Boolean(product.offer_enabled) : true,
+        todayIst,
+      });
+      if (!(pricing.mrp > 0) || !(pricing.selling_price > 0)) {
+        throw new Error(`Invalid pricing configured for "${product.name}".`);
+      }
+      const lineTotal = Number((pricing.selling_price * qty).toFixed(2));
       subtotal = Number((subtotal + lineTotal).toFixed(2));
-      resolved.push({ product, variant: null, qty, lineTotal });
+      resolved.push({ product, variant: null, qty, unitMrp: pricing.mrp, unitPrice: pricing.selling_price, lineTotal });
     }
   }
   return { resolvedItems: resolved, subtotal };
@@ -1073,7 +1132,7 @@ app.use(async (req, res, next) => {
       const campaignRow = (await db.get('SELECT * FROM monthly_campaigns WHERE is_active = 1 ORDER BY updated_at DESC LIMIT 1'));
       const rawProducts = (await db.all(`SELECT p.*, c.name AS category_name, c.name_ta AS category_name_ta, c.name_hi AS category_name_hi, c.slug AS category_slug
            FROM products p LEFT JOIN categories c ON c.id = p.category_id
-           WHERE p.is_published = 1 ORDER BY p.is_featured DESC, p.created_at DESC`));
+           WHERE p.is_published = 1 ORDER BY lower(p.name) ASC, p.id ASC`));
       const products = await hydrateProducts(rawProducts, { onlyActiveVariants: true, includeAdminFields: false });
       const promotions = (await db.all(`SELECT * FROM promotions
            WHERE is_active = 1 AND target_mobile IS NULL AND start_date <= ? AND end_date >= ?
@@ -1396,14 +1455,13 @@ app.use(async (req, res, next) => {
 
           const touchedProducts = new Set();
           for (const entry of resolvedItems) {
-            const { product, variant, qty, lineTotal } = entry;
+            const { product, variant, qty, unitMrp, unitPrice, lineTotal } = entry;
             await tx.run(
               insertItemSql,
               crypto.randomUUID(), orderId, product.id, variant ? variant.id : null,
               product.name, product.brand, variant ? variant.variant_name : product.quantity_label,
               variant ? variant.variant_name : null, variant ? variant.sku : product.sku || null,
-              qty, variant ? variant.mrp_price : product.original_price,
-              variant ? variant.offer_price : product.offer_price, lineTotal
+              qty, unitMrp, unitPrice, lineTotal
             );
             if (variant) {
               const ch = await tx.run(deductVarSql, qty, variant.id, qty);
@@ -2440,8 +2498,6 @@ app.use(async (req, res, next) => {
         }
 
         const { date: todayIst } = getIstNow();
-        const defaultStart = todayIst;
-        const defaultExpiry = addDaysToIso(todayIst, 30);
         const defaultCat = await db.get('SELECT id FROM categories WHERE is_active = 1 ORDER BY display_order ASC, name ASC LIMIT 1');
         const defaultCategoryId = defaultCat?.id || null;
 
@@ -2453,8 +2509,7 @@ app.use(async (req, res, next) => {
           const rowNumber = Number(row.rowNumber || 0);
           const imageFilename = String(row.image_filename || '').trim();
           const productName = String(row.product_name || '').trim();
-          const mrp = Number(row.mrp);
-          const offerPrice = Number(row.offer_price);
+          const rawOffer = row.offer_price === undefined || row.offer_price === null ? '' : String(row.offer_price).trim();
           const imageDataUrl = String(row.image_data_url || '');
 
           const failRow = (error) => {
@@ -2472,14 +2527,21 @@ app.use(async (req, res, next) => {
             failRow('Missing product_name');
             continue;
           }
-          if (!Number.isFinite(mrp) || mrp <= 0) {
-            failRow('Invalid MRP (must be > 0)');
+          const offerCheck = validateOfferInput({
+            mrp: row.mrp,
+            offerPrice: rawOffer,
+            offerStartDate: row.offer_start_date || '',
+            offerExpiryDate: row.offer_expiry_date || '',
+            offerEnabled: rawOffer !== '',
+            label: productName,
+          });
+          if (!offerCheck.ok) {
+            failRow(offerCheck.error);
             continue;
           }
-          if (!Number.isFinite(offerPrice) || offerPrice <= 0 || offerPrice > mrp) {
-            failRow('Invalid offer_price (must be > 0 and <= MRP)');
-            continue;
-          }
+          const mrp = offerCheck.mrp;
+          const offerPrice = offerCheck.offer_price;
+          const discountPercentage = offerCheck.discount_percentage;
           if (!imageFilename || imageFilename.includes('..') || imageFilename.includes('/') || imageFilename.includes('\\') || !safeFilenameRe.test(imageFilename)) {
             failRow('Unsafe or unsupported image_filename');
             continue;
@@ -2513,7 +2575,6 @@ app.use(async (req, res, next) => {
               uploaded = { url: `/uploads/${fname}`, publicId: null };
             }
 
-            const discountPercentage = Math.round(((mrp - offerPrice) / mrp) * 100);
             const productId = crypto.randomUUID();
             const defaultStock = 50;
 
@@ -2522,8 +2583,8 @@ app.use(async (req, res, next) => {
                 `INSERT INTO products (
                   id, name, brand, category_id, quantity_label, unit, stock_quantity, low_stock_threshold,
                   description, image_url, original_price, offer_price, discount_percentage,
-                  offer_start_date, offer_expiry_date, deal_tag, is_published, is_featured, has_variants
-                ) VALUES (?, ?, 'Poonthalir Select', ?, '1 PACKET', 'PACKET', ?, 10, '', ?, ?, ?, ?, ?, ?, 'monthly_offer', 1, 0, 0)`,
+                  offer_start_date, offer_expiry_date, offer_enabled, deal_tag, is_published, is_featured, has_variants
+                ) VALUES (?, ?, 'Poonthalir Select', ?, '1 PACKET', 'PACKET', ?, 10, '', ?, ?, ?, ?, ?, ?, ?, 'monthly_offer', 1, 0, 0)`,
                 productId,
                 productName,
                 defaultCategoryId,
@@ -2532,8 +2593,9 @@ app.use(async (req, res, next) => {
                 mrp,
                 offerPrice,
                 discountPercentage,
-                defaultStart,
-                defaultExpiry
+                offerCheck.offer_start_date,
+                offerCheck.offer_expiry_date,
+                offerCheck.offer_enabled ? 1 : 0
               );
               await recordStockMovement(
                 {
@@ -2577,31 +2639,363 @@ app.use(async (req, res, next) => {
         return sendJson(res, 200, { ok: true, succeeded, failed });
       }
 
+      // Excel + ZIP Bulk Product Import (single-sheet Excel with variant grouping)
+      if (pathname === '/api/admin/products/excel-bulk-import' && method === 'POST') {
+        const body = await readBody(req);
+        const groups = Array.isArray(body.groups) ? body.groups : [];
+        if (groups.length === 0) {
+          return sendJson(res, 400, { error: 'No product groups supplied.' });
+        }
+        if (groups.length > 100) {
+          return sendJson(res, 400, { error: 'Maximum 100 product groups per batch.' });
+        }
+
+        const safeFilenameRe = /^[a-zA-Z0-9._ -]+\.(png|jpe?g|webp|gif|avif)$/i;
+        const succeeded = [];
+        const failed = [];
+        const uploadedImageCache = new Map();
+
+        const uploadOnce = async (filename, dataUrl) => {
+          if (!dataUrl) return { url: '/images/products/rice.jpg', publicId: null };
+          const cacheKey = filename ? `${filename.toLowerCase()}::${dataUrl.length}` : dataUrl.slice(0, 64);
+          if (uploadedImageCache.has(cacheKey)) {
+            return uploadedImageCache.get(cacheKey);
+          }
+          validateImageDataUrl(dataUrl);
+          let uploaded;
+          if (isCloudinaryConfigured()) {
+            uploaded = await uploadImageToCloudinary(dataUrl, { folder: 'poonthalir/products' });
+          } else {
+            const parsed = validateImageDataUrl(dataUrl);
+            const fname = `${crypto.randomUUID()}${parsed.ext}`;
+            fs.writeFileSync(path.join(UPLOADS_DIR, fname), parsed.buffer);
+            uploaded = { url: `/uploads/${fname}`, publicId: null };
+          }
+          uploadedImageCache.set(cacheKey, uploaded);
+          return uploaded;
+        };
+
+        for (const group of groups) {
+          const name = String(group.name || '').trim();
+          const brand = String(group.brand || '').trim();
+          const categoryName = String(group.category || '').trim();
+          const nameTa = String(group.name_ta || '').trim() || null;
+          const nameHi = String(group.name_hi || '').trim() || null;
+          const variantsInput = Array.isArray(group.variants) ? group.variants : [];
+
+          const failGroup = (error) => {
+            for (const v of variantsInput) {
+              failed.push({
+                rowNumber: Number(v.rowNumber || 0),
+                product_name: name,
+                brand,
+                category: categoryName,
+                pack_size: String(v.weight_value || ''),
+                unit: String(v.weight_unit || ''),
+                image_filename: String(v.image_filename || group.image_filename || ''),
+                error,
+              });
+            }
+          };
+
+          if (!name || !brand || !categoryName || variantsInput.length === 0) {
+            failGroup('Missing product name, brand, category, or variants.');
+            continue;
+          }
+
+          const existing = await db.get(
+            'SELECT id FROM products WHERE lower(name) = lower(?) AND lower(brand) = lower(?) LIMIT 1',
+            name,
+            brand
+          );
+          if (existing) {
+            failGroup('Duplicate product (same name and brand) already exists');
+            continue;
+          }
+
+          // Validate all variants strictly on the server
+          let validationErr = null;
+          const validatedVariants = [];
+          const seenSizes = new Set();
+          for (const v of variantsInput) {
+            const wVal = String(v.weight_value || '').trim();
+            const wUnit = String(v.weight_unit || '').trim().toUpperCase();
+            const vName = String(v.variant_name || `${wVal} ${wUnit}`).trim();
+            const sizeKey = `${wVal.toLowerCase()}::${wUnit.toLowerCase()}`;
+            if (!wVal || !wUnit) {
+              validationErr = 'Missing Pack Size or Unit';
+              break;
+            }
+            if (seenSizes.has(sizeKey)) {
+              validationErr = `Duplicate pack size "${vName}"`;
+              break;
+            }
+            seenSizes.add(sizeKey);
+
+            const stockNum = Number(v.stock_quantity);
+            if (!Number.isFinite(stockNum) || !Number.isInteger(stockNum) || stockNum < 0) {
+              validationErr = `Invalid Stock for "${vName}" (must be a non-negative integer)`;
+              break;
+            }
+
+            const rawOffer = v.offer_price === undefined || v.offer_price === null ? '' : String(v.offer_price).trim();
+            const offerCheck = validateOfferInput({
+              mrp: v.mrp_price,
+              offerPrice: rawOffer,
+              offerStartDate: '',
+              offerExpiryDate: '',
+              offerEnabled: rawOffer !== '',
+              label: `${name} (${vName})`,
+            });
+            if (!offerCheck.ok) {
+              validationErr = offerCheck.error;
+              break;
+            }
+
+            const imgFn = String(v.image_filename || '').trim();
+            if (imgFn && (imgFn.includes('..') || imgFn.includes('/') || imgFn.includes('\\') || !safeFilenameRe.test(imgFn))) {
+              validationErr = `Unsafe or unsupported image filename "${imgFn}"`;
+              break;
+            }
+
+            validatedVariants.push({
+              ...v,
+              variant_name: vName,
+              weight_value: wVal,
+              weight_unit: wUnit,
+              stock_quantity: stockNum,
+              offerCheck,
+            });
+          }
+
+          if (validationErr) {
+            failGroup(validationErr);
+            continue;
+          }
+
+          const createdPublicIds = [];
+          try {
+            const parentImgFn = String(group.image_filename || validatedVariants[0]?.image_filename || '').trim();
+            const parentImgData = group.image_data_url || validatedVariants[0]?.image_data_url || null;
+            const parentUploaded = await uploadOnce(parentImgFn, parentImgData);
+            if (parentUploaded.publicId) createdPublicIds.push(parentUploaded.publicId);
+
+            for (const vv of validatedVariants) {
+              if (vv.image_data_url) {
+                const vUp = await uploadOnce(vv.image_filename, vv.image_data_url);
+                if (vUp.publicId) createdPublicIds.push(vUp.publicId);
+                vv.uploaded_url = vUp.url;
+              } else {
+                vv.uploaded_url = parentUploaded.url;
+              }
+            }
+
+            const productId = crypto.randomUUID();
+            const hasVariants = validatedVariants.length > 1;
+
+            await db.transaction(async (tx) => {
+              let catRow = await tx.get(
+                'SELECT id FROM categories WHERE lower(name) = lower(?) OR lower(slug) = lower(?) LIMIT 1',
+                categoryName,
+                categoryName
+              );
+              if (!catRow) {
+                const newCatId = crypto.randomUUID();
+                const slug =
+                  categoryName
+                    .toLowerCase()
+                    .replace(/[^a-z0-9]+/g, '-')
+                    .replace(/^-|-$/g, '') || `cat-${Date.now()}`;
+                const existingSlug = await tx.get('SELECT id FROM categories WHERE slug = ? LIMIT 1', slug);
+                if (existingSlug) {
+                  catRow = existingSlug;
+                } else {
+                  await tx.run(
+                    `INSERT INTO categories (id, name, slug, icon_name, display_order, is_active) VALUES (?, ?, ?, 'ShoppingBasket', 99, 1)`,
+                    newCatId,
+                    categoryName,
+                    slug
+                  );
+                  catRow = { id: newCatId };
+                }
+              }
+
+              const first = validatedVariants[0];
+              const totalStock = validatedVariants.reduce((s, v) => s + v.stock_quantity, 0);
+              const minMrp = Math.min(...validatedVariants.map((v) => v.offerCheck.mrp));
+              const minOffer = Math.min(...validatedVariants.map((v) => v.offerCheck.offer_price));
+              const disc = minMrp > 0 ? Math.round(((minMrp - minOffer) / minMrp) * 100) : 0;
+              const anyOfferEnabled = validatedVariants.some((v) => v.offerCheck.offer_enabled) ? 1 : 0;
+              const qtyLabel = hasVariants
+                ? validatedVariants.map((v) => v.variant_name).join(' / ')
+                : first.variant_name;
+
+              await tx.run(
+                `INSERT INTO products (
+                  id, name, name_ta, name_hi, brand, category_id, quantity_label, unit, stock_quantity, low_stock_threshold,
+                  description, image_url, original_price, offer_price, discount_percentage,
+                  offer_start_date, offer_expiry_date, offer_enabled, deal_tag, is_published, is_featured, has_variants
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 10, '', ?, ?, ?, ?, '', '', ?, 'monthly_offer', 1, 0, ?)`,
+                productId,
+                name,
+                nameTa,
+                nameHi,
+                brand,
+                catRow.id,
+                qtyLabel,
+                first.weight_unit,
+                totalStock,
+                parentUploaded.url,
+                minMrp,
+                minOffer,
+                disc,
+                anyOfferEnabled,
+                hasVariants ? 1 : 0
+              );
+
+              if (hasVariants) {
+                await saveProductVariants(
+                  productId,
+                  validatedVariants.map((vv, idx) => ({
+                    variant_name: vv.variant_name,
+                    weight_value: vv.weight_value,
+                    weight_unit: vv.weight_unit,
+                    mrp_price: vv.offerCheck.mrp,
+                    offer_price: vv.offerCheck.offer_enabled ? vv.offerCheck.offer_price : '',
+                    stock_quantity: vv.stock_quantity,
+                    image_url: vv.uploaded_url || parentUploaded.url,
+                    offer_start_date: '',
+                    offer_expiry_date: '',
+                    offer_enabled: vv.offerCheck.offer_enabled,
+                    is_active: true,
+                    display_order: idx + 1,
+                  })),
+                  tx
+                );
+                await syncProductSummaryFromVariants(productId, tx);
+              } else {
+                await recordStockMovement(
+                  {
+                    productId,
+                    movementType: 'csv_import',
+                    quantityDelta: totalStock,
+                    stockAfter: totalStock,
+                    reason: 'Excel bulk import',
+                    adminEmail: admin.email,
+                  },
+                  tx
+                );
+              }
+
+              await recordProductActivity(
+                {
+                  productId,
+                  action: 'created',
+                  summary: `Excel bulk imported ${name}${hasVariants ? ` (${validatedVariants.length} variants)` : ''}`,
+                  adminEmail: admin.email,
+                },
+                tx
+              );
+            });
+
+            succeeded.push({
+              id: productId,
+              name,
+              brand,
+              variants_count: validatedVariants.length,
+              has_variants: hasVariants,
+              image_url: parentUploaded.url,
+            });
+          } catch (err) {
+            for (const pid of createdPublicIds) {
+              await deleteCloudinaryImage(pid);
+            }
+            failGroup(err?.message || 'Failed to import product');
+          }
+        }
+
+        return sendJson(res, 200, { ok: true, succeeded, failed });
+      }
+
+      // Admin Auto-Translation (English -> Tamil & Hindi product names)
+      if (pathname === '/api/admin/products/translate-name' && method === 'POST') {
+        const body = await readBody(req);
+        try {
+          const result = await translateProductNameServer({
+            name: body.name,
+            brand: body.brand,
+          });
+          return sendJson(res, 200, result);
+        } catch (err) {
+          return sendJson(res, err?.statusCode || 500, {
+            error: err?.message || 'Unable to generate translations.',
+            code: err?.code || 'TRANSLATION_ERROR',
+          });
+        }
+      }
+
       // Products CRUD (with cost_price, sku, barcode, expiry_date, supplier_id, activity log)
       if (pathname === '/api/admin/products' && method === 'POST') {
         const body = await readBody(req);
         const hasVariants = Boolean(body.has_variants);
         const variants = Array.isArray(body.variants) ? body.variants : [];
         if (!body.name || !body.brand) return sendJson(res, 400, { error: 'Product name and brand are required.' });
+        let validatedProductOffer = null;
         if (hasVariants) {
           if (variants.length === 0) return sendJson(res, 400, { error: 'Add at least one variant.' });
           for (const v of variants) {
-            if (!v.variant_name || !(Number(v.mrp_price) > 0) || !(Number(v.offer_price) > 0) || Number(v.offer_price) > Number(v.mrp_price)) {
-              return sendJson(res, 400, { error: 'Invalid variant pricing.' });
+            if (!v.variant_name) {
+              return sendJson(res, 400, { error: 'Variant name is required.' });
             }
+            const vCheck = validateOfferInput({
+              mrp: v.mrp_price,
+              offerPrice: v.offer_price,
+              offerStartDate: v.offer_start_date,
+              offerExpiryDate: v.offer_expiry_date,
+              offerEnabled: v.offer_enabled,
+              label: `Variant "${v.variant_name}"`,
+            });
+            if (!vCheck.ok) return sendJson(res, 400, { error: vCheck.error });
           }
         } else {
-          if (!body.quantity_label || !(Number(body.original_price) > 0) || !(Number(body.offer_price) > 0) || Number(body.offer_price) > Number(body.original_price)) {
-            return sendJson(res, 400, { error: 'Invalid product pricing or missing pack size.' });
+          if (!body.quantity_label || !String(body.quantity_label).trim()) {
+            return sendJson(res, 400, { error: 'Pack size / quantity label is required.' });
+          }
+          validatedProductOffer = validateOfferInput({
+            mrp: body.original_price,
+            offerPrice: body.offer_price,
+            offerStartDate: body.offer_start_date,
+            offerExpiryDate: body.offer_expiry_date,
+            offerEnabled: body.offer_enabled,
+            label: String(body.name).trim(),
+          });
+          if (!validatedProductOffer.ok) {
+            return sendJson(res, 400, { error: validatedProductOffer.error });
           }
         }
 
         const id = crypto.randomUUID();
         await db.transaction(async (tx) => {
-          const orig = hasVariants ? Math.min(...variants.map((v) => Number(v.mrp_price))) : Number(body.original_price);
-          const offer = hasVariants ? Math.min(...variants.map((v) => Number(v.offer_price))) : Number(body.offer_price);
+          const orig = hasVariants ? Math.min(...variants.map((v) => Number(v.mrp_price))) : validatedProductOffer.mrp;
+          const offer = hasVariants
+            ? Math.min(...variants.map((v) => {
+                const vc = validateOfferInput({
+                  mrp: v.mrp_price,
+                  offerPrice: v.offer_price,
+                  offerStartDate: v.offer_start_date,
+                  offerExpiryDate: v.offer_expiry_date,
+                  offerEnabled: v.offer_enabled,
+                });
+                return vc.ok ? vc.offer_price : Number(v.mrp_price);
+              }))
+            : validatedProductOffer.offer_price;
           const stock = hasVariants ? variants.reduce((s, v) => s + Math.max(0, Number(v.stock_quantity || 0)), 0) : Math.max(0, Number(body.stock_quantity ?? 50));
-          const disc = Math.round(((orig - offer) / orig) * 100);
+          const disc = hasVariants ? (orig > 0 ? Math.round(((orig - offer) / orig) * 100) : 0) : validatedProductOffer.discount_percentage;
+          const startDate = hasVariants ? String(variants[0]?.offer_start_date || '') : validatedProductOffer.offer_start_date;
+          const expiryDate = hasVariants ? String(variants[0]?.offer_expiry_date || '') : validatedProductOffer.offer_expiry_date;
+          const offerEnabledInt = hasVariants
+            ? (variants.some((v) => v.offer_enabled !== false && v.offer_enabled !== 0) ? 1 : 0)
+            : (validatedProductOffer.offer_enabled ? 1 : 0);
           const qtyLabel = hasVariants ? variants.map((v) => v.variant_name).join(' / ') : String(body.quantity_label).trim();
           const costPrice = body.cost_price !== undefined && body.cost_price !== '' && body.cost_price !== null ? Number(body.cost_price) : null;
 
@@ -2609,13 +3003,13 @@ app.use(async (req, res, next) => {
               id, name, name_ta, name_hi, brand, category_id, quantity_label, unit, stock_quantity, low_stock_threshold,
               sku, barcode, cost_price, expiry_date, supplier_id,
               description, description_ta, description_hi, image_url, original_price, offer_price, discount_percentage,
-              offer_start_date, offer_expiry_date, deal_tag, is_published, is_featured, has_variants
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, String(body.name).trim(), body.name_ta || null, body.name_hi || null, String(body.brand).trim(),
+              offer_start_date, offer_expiry_date, offer_enabled, deal_tag, is_published, is_featured, has_variants
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, String(body.name).trim(), body.name_ta || null, body.name_hi || null, String(body.brand).trim(),
             body.category_id || null, qtyLabel, body.unit || 'KG', stock, Math.max(0, Number(body.low_stock_threshold ?? 10)),
             body.sku || null, body.barcode || null, costPrice, body.expiry_date || null, body.supplier_id || null,
             body.description || null, body.description_ta || null, body.description_hi || null,
             body.image_url || '/images/products/rice.jpg', orig, offer, disc,
-            body.offer_start_date, body.offer_expiry_date, body.deal_tag || 'monthly_offer',
+            startDate, expiryDate, offerEnabledInt, body.deal_tag || 'monthly_offer',
             body.is_published === false ? 0 : 1, body.is_featured ? 1 : 0, hasVariants ? 1 : 0);
           if (hasVariants) {
             await saveProductVariants(id, variants, tx);
@@ -2634,15 +3028,65 @@ app.use(async (req, res, next) => {
         const variants = Array.isArray(body.variants) ? body.variants : [];
         if (!body.name || !body.brand) return sendJson(res, 400, { error: 'Product name and brand are required.' });
 
+        let validatedProductOffer = null;
+        if (hasVariants) {
+          if (variants.length === 0) return sendJson(res, 400, { error: 'Add at least one variant.' });
+          for (const v of variants) {
+            if (!v.variant_name) {
+              return sendJson(res, 400, { error: 'Variant name is required.' });
+            }
+            const vCheck = validateOfferInput({
+              mrp: v.mrp_price,
+              offerPrice: v.offer_price,
+              offerStartDate: v.offer_start_date,
+              offerExpiryDate: v.offer_expiry_date,
+              offerEnabled: v.offer_enabled,
+              label: `Variant "${v.variant_name}"`,
+            });
+            if (!vCheck.ok) return sendJson(res, 400, { error: vCheck.error });
+          }
+        } else {
+          if (!body.quantity_label || !String(body.quantity_label).trim()) {
+            return sendJson(res, 400, { error: 'Pack size / quantity label is required.' });
+          }
+          validatedProductOffer = validateOfferInput({
+            mrp: body.original_price,
+            offerPrice: body.offer_price,
+            offerStartDate: body.offer_start_date,
+            offerExpiryDate: body.offer_expiry_date,
+            offerEnabled: body.offer_enabled,
+            label: String(body.name).trim(),
+          });
+          if (!validatedProductOffer.ok) {
+            return sendJson(res, 400, { error: validatedProductOffer.error });
+          }
+        }
+
         const prevProduct = await db.get('SELECT stock_quantity, image_url FROM products WHERE id = ?', id);
         const nextImageUrl = body.image_url || '/images/products/rice.jpg';
 
         await db.transaction(async (tx) => {
           const prev = prevProduct;
-          const orig = hasVariants ? Math.min(...variants.map((v) => Number(v.mrp_price))) : Number(body.original_price);
-          const offer = hasVariants ? Math.min(...variants.map((v) => Number(v.offer_price))) : Number(body.offer_price);
+          const orig = hasVariants ? Math.min(...variants.map((v) => Number(v.mrp_price))) : validatedProductOffer.mrp;
+          const offer = hasVariants
+            ? Math.min(...variants.map((v) => {
+                const vc = validateOfferInput({
+                  mrp: v.mrp_price,
+                  offerPrice: v.offer_price,
+                  offerStartDate: v.offer_start_date,
+                  offerExpiryDate: v.offer_expiry_date,
+                  offerEnabled: v.offer_enabled,
+                });
+                return vc.ok ? vc.offer_price : Number(v.mrp_price);
+              }))
+            : validatedProductOffer.offer_price;
           const stock = hasVariants ? variants.reduce((s, v) => s + Math.max(0, Number(v.stock_quantity || 0)), 0) : Math.max(0, Number(body.stock_quantity ?? 50));
-          const disc = Math.round(((orig - offer) / orig) * 100);
+          const disc = hasVariants ? (orig > 0 ? Math.round(((orig - offer) / orig) * 100) : 0) : validatedProductOffer.discount_percentage;
+          const startDate = hasVariants ? String(variants[0]?.offer_start_date || '') : validatedProductOffer.offer_start_date;
+          const expiryDate = hasVariants ? String(variants[0]?.offer_expiry_date || '') : validatedProductOffer.offer_expiry_date;
+          const offerEnabledInt = hasVariants
+            ? (variants.some((v) => v.offer_enabled !== false && v.offer_enabled !== 0) ? 1 : 0)
+            : (validatedProductOffer.offer_enabled ? 1 : 0);
           const qtyLabel = hasVariants ? variants.map((v) => v.variant_name).join(' / ') : String(body.quantity_label).trim();
           const costPrice = body.cost_price !== undefined && body.cost_price !== '' && body.cost_price !== null ? Number(body.cost_price) : null;
 
@@ -2650,14 +3094,14 @@ app.use(async (req, res, next) => {
               name = ?, name_ta = ?, name_hi = ?, brand = ?, category_id = ?, quantity_label = ?, unit = ?,
               stock_quantity = ?, low_stock_threshold = ?, sku = ?, barcode = ?, cost_price = ?, expiry_date = ?, supplier_id = ?,
               description = ?, description_ta = ?, description_hi = ?, image_url = ?, original_price = ?, offer_price = ?,
-              discount_percentage = ?, offer_start_date = ?, offer_expiry_date = ?, deal_tag = ?,
+              discount_percentage = ?, offer_start_date = ?, offer_expiry_date = ?, offer_enabled = ?, deal_tag = ?,
               is_published = ?, is_featured = ?, has_variants = ?, updated_at = datetime('now')
              WHERE id = ?`, String(body.name).trim(), body.name_ta || null, body.name_hi || null, String(body.brand).trim(),
             body.category_id || null, qtyLabel, body.unit || 'KG', stock, Math.max(0, Number(body.low_stock_threshold ?? 10)),
             body.sku || null, body.barcode || null, costPrice, body.expiry_date || null, body.supplier_id || null,
             body.description || null, body.description_ta || null, body.description_hi || null,
             nextImageUrl, orig, offer, disc,
-            body.offer_start_date, body.offer_expiry_date, body.deal_tag || 'monthly_offer',
+            startDate, expiryDate, offerEnabledInt, body.deal_tag || 'monthly_offer',
             body.is_published === false ? 0 : 1, body.is_featured ? 1 : 0, hasVariants ? 1 : 0, id);
           if (hasVariants) {
             await saveProductVariants(id, variants, tx);

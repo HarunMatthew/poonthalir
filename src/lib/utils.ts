@@ -28,6 +28,34 @@ export function getLocalizedProductName(product: Pick<Product, 'name' | 'name_ta
   return product.name;
 }
 
+const PRODUCT_COLLATORS: Record<string, Intl.Collator> = {
+  en: new Intl.Collator('en', { sensitivity: 'base', numeric: true }),
+  ta: new Intl.Collator('ta', { sensitivity: 'base', numeric: true }),
+  hi: new Intl.Collator('hi', { sensitivity: 'base', numeric: true }),
+};
+
+export function compareProductsAlphabetically(
+  a: Pick<Product, 'id' | 'name' | 'name_ta' | 'name_hi'>,
+  b: Pick<Product, 'id' | 'name' | 'name_ta' | 'name_hi'>,
+  lang: string
+): number {
+  const normLang = lang === 'ta' || lang === 'hi' ? lang : 'en';
+  const collator = PRODUCT_COLLATORS[normLang] || PRODUCT_COLLATORS.en;
+  const nameA = getLocalizedProductName(a, normLang).trim();
+  const nameB = getLocalizedProductName(b, normLang).trim();
+  const cmp = collator.compare(nameA, nameB);
+  if (cmp !== 0) return cmp;
+  const enCmp = PRODUCT_COLLATORS.en.compare(a.name.trim(), b.name.trim());
+  if (enCmp !== 0) return enCmp;
+  return String(a.id).localeCompare(String(b.id));
+}
+
+export function sortProductsAlphabetically<
+  T extends Pick<Product, 'id' | 'name' | 'name_ta' | 'name_hi'>
+>(products: readonly T[], lang: string): T[] {
+  return [...products].sort((a, b) => compareProductsAlphabetically(a, b, lang));
+}
+
 export function getLocalizedProductDescription(
   product: Pick<Product, 'description' | 'description_ta' | 'description_hi'>,
   lang: string
@@ -202,11 +230,7 @@ export function isOfferScheduled(product: Pick<Product, 'offer_start_date'>): bo
 }
 
 export function isVariantActiveAndValid(variant: ProductVariant): boolean {
-  if (!variant.is_active) return false;
-  const today = getTodayIso();
-  if (variant.offer_expiry_date && variant.offer_expiry_date < today) return false;
-  if (variant.offer_start_date && variant.offer_start_date > today) return false;
-  return true;
+  return Boolean(variant.is_active);
 }
 
 export function getActiveVariants(product: Product): ProductVariant[] {
@@ -220,14 +244,120 @@ export function getDefaultVariant(product: Product): ProductVariant | null {
   return active.find((v) => v.stock_quantity > 0) || active[0];
 }
 
-export function isOfferCurrentlyActive(
-  product: Pick<Product, 'offer_start_date' | 'offer_expiry_date' | 'is_published'>
-): boolean {
-  return product.is_published && !isOfferExpired(product) && !isOfferScheduled(product);
+export interface EffectivePricing {
+  mrp: number;
+  offerPrice: number;
+  sellingPrice: number;
+  isOfferActive: boolean;
+  offerStatus: 'none' | 'upcoming' | 'active' | 'expired' | 'disabled';
+  discountPercentage: number;
+}
+
+export function getEffectiveProductPricing(
+  product: Pick<
+    Product,
+    'original_price' | 'offer_price' | 'offer_start_date' | 'offer_expiry_date' | 'offer_enabled'
+  >,
+  variant?: Pick<
+    ProductVariant,
+    'mrp_price' | 'offer_price' | 'offer_start_date' | 'offer_expiry_date' | 'offer_enabled'
+  > | null
+): EffectivePricing {
+  const mrp = Number(variant ? variant.mrp_price : product.original_price) || 0;
+  const rawOffer = Number(variant ? variant.offer_price : product.offer_price) || 0;
+  const offerEnabled = variant
+    ? variant.offer_enabled !== false
+    : product.offer_enabled !== false;
+  const startDate = String(
+    (variant ? variant.offer_start_date : product.offer_start_date) || ''
+  ).trim();
+  const expiryDate = String(
+    (variant ? variant.offer_expiry_date : product.offer_expiry_date) || ''
+  ).trim();
+  const today = getTodayIso();
+
+  if (!(mrp > 0)) {
+    return {
+      mrp: 0,
+      offerPrice: 0,
+      sellingPrice: 0,
+      isOfferActive: false,
+      offerStatus: 'none',
+      discountPercentage: 0,
+    };
+  }
+
+  if (!(rawOffer > 0) || !(rawOffer < mrp)) {
+    return {
+      mrp,
+      offerPrice: mrp,
+      sellingPrice: mrp,
+      isOfferActive: false,
+      offerStatus: 'none',
+      discountPercentage: 0,
+    };
+  }
+
+  if (!offerEnabled) {
+    return {
+      mrp,
+      offerPrice: rawOffer,
+      sellingPrice: mrp,
+      isOfferActive: false,
+      offerStatus: 'disabled',
+      discountPercentage: 0,
+    };
+  }
+
+  if (startDate && today < startDate) {
+    return {
+      mrp,
+      offerPrice: rawOffer,
+      sellingPrice: mrp,
+      isOfferActive: false,
+      offerStatus: 'upcoming',
+      discountPercentage: 0,
+    };
+  }
+
+  if (expiryDate && today > expiryDate) {
+    return {
+      mrp,
+      offerPrice: rawOffer,
+      sellingPrice: mrp,
+      isOfferActive: false,
+      offerStatus: 'expired',
+      discountPercentage: 0,
+    };
+  }
+
+  return {
+    mrp,
+    offerPrice: rawOffer,
+    sellingPrice: rawOffer,
+    isOfferActive: true,
+    offerStatus: 'active',
+    discountPercentage: Math.max(1, Math.round(((mrp - rawOffer) / mrp) * 100)),
+  };
+}
+
+export function hasActiveProductOffer(product: Product): boolean {
+  if (!product.is_published) return false;
+  if (product.has_variants) {
+    const activeVars = getActiveVariants(product);
+    if (activeVars.length > 0) {
+      return activeVars.some((v) => getEffectiveProductPricing(product, v).isOfferActive);
+    }
+  }
+  return getEffectiveProductPricing(product).isOfferActive;
+}
+
+export function isOfferCurrentlyActive(product: Product): boolean {
+  return hasActiveProductOffer(product);
 }
 
 export function isProductAvailableForSale(product: Product): boolean {
-  if (!product.is_published || isOfferExpired(product)) return false;
+  if (!product.is_published) return false;
   if (product.has_variants) {
     const active = getActiveVariants(product);
     return active.some((v) => v.stock_quantity > 0);

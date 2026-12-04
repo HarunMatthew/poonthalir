@@ -5,22 +5,24 @@ import {
   EyeOff,
   FileSpreadsheet,
   ImagePlus,
+  Languages,
   Layers,
+  Loader2,
   Plus,
   Search,
   Trash2,
   X,
+  Zap,
 } from 'lucide-react';
 import { AdminBulkUploadModal } from './AdminBulkUploadModal';
+import { QuickAddProductPanel, type QuickAddDraft } from './QuickAddProductPanel';
 import type { Category, DealTag, Product, ProductUnit } from '../../types';
 import {
   calculateDiscount,
   DEAL_TAG_LABELS,
   formatCurrency,
   formatDateShort,
-  getTodayIso,
-  isOfferCurrentlyActive,
-  isOfferExpired,
+  getEffectiveProductPricing,
   PRESET_UNITS,
   VARIANT_QUICK_PRESETS,
 } from '../../lib/utils';
@@ -28,6 +30,7 @@ import {
   createProduct,
   deleteProduct,
   type ProductInput,
+  translateProductName,
   updateProduct,
   uploadMediaImage,
   type VariantDraftInput,
@@ -56,6 +59,7 @@ interface VariantFormRow {
   image_url: string;
   offer_start_date: string;
   offer_expiry_date: string;
+  offer_enabled: boolean;
   is_active: boolean;
 }
 
@@ -82,6 +86,7 @@ interface ProductFormState {
   offer_price: string;
   offer_start_date: string;
   offer_expiry_date: string;
+  offer_enabled: boolean;
   deal_tag: DealTag;
   is_published: boolean;
   is_featured: boolean;
@@ -105,14 +110,12 @@ function createEmptyVariantRow(preset?: { label: string; weight_value: string; w
     image_url: '',
     offer_start_date: '',
     offer_expiry_date: '',
+    offer_enabled: true,
     is_active: true,
   };
 }
 
 function getEmptyForm(categories: Category[]): ProductFormState {
-  const today = getTodayIso();
-  const nextMonth = new Date();
-  nextMonth.setDate(nextMonth.getDate() + 30);
   return {
     name: '',
     name_ta: '',
@@ -134,8 +137,9 @@ function getEmptyForm(categories: Category[]): ProductFormState {
     image_url: '/images/products/rice.jpg',
     original_price: '',
     offer_price: '',
-    offer_start_date: today,
-    offer_expiry_date: nextMonth.toISOString().slice(0, 10),
+    offer_start_date: '',
+    offer_expiry_date: '',
+    offer_enabled: true,
     deal_tag: 'monthly_offer',
     is_published: true,
     is_featured: false,
@@ -148,16 +152,27 @@ export function AdminProducts({ products, categories, onRefresh }: AdminProducts
   const { showToast } = useToast();
   const [search, setSearch] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [bulkModalOpen, setBulkModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<ProductFormState>(() => getEmptyForm(categories));
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [translating, setTranslating] = useState(false);
+  const [translationFeedback, setTranslationFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+  const [manualTranslations, setManualTranslations] = useState<{ ta: boolean; hi: boolean }>({
+    ta: false,
+    hi: false,
+  });
   const [formError, setFormError] = useState<string | null>(null);
 
   const computedDiscount = useMemo(() => {
     const orig = Number(form.original_price);
-    const offer = Number(form.offer_price);
+    const offer = form.offer_price.trim() === '' ? orig : Number(form.offer_price);
+    if (!(orig > 0) || !(offer > 0) || offer >= orig) return 0;
     return calculateDiscount(orig, offer);
   }, [form.original_price, form.offer_price]);
 
@@ -175,7 +190,36 @@ export function AdminProducts({ products, categories, onRefresh }: AdminProducts
   const openCreate = () => {
     setEditingId(null);
     setForm(getEmptyForm(categories));
+    setManualTranslations({ ta: false, hi: false });
+    setTranslationFeedback(null);
     setFormError(null);
+    setModalOpen(true);
+  };
+
+  const openDetailedFromQuickDraft = (draft: QuickAddDraft) => {
+    setEditingId(null);
+    setForm({
+      ...getEmptyForm(categories),
+      name: draft.name,
+      brand: draft.brand,
+      category_id: draft.category_id,
+      quantity_label: draft.quantity_label,
+      original_price: draft.original_price,
+      offer_price: draft.offer_price,
+      stock_quantity: draft.stock_quantity,
+      sku: draft.sku,
+      barcode: draft.barcode,
+      name_ta: draft.name_ta,
+      name_hi: draft.name_hi,
+      image_url: draft.image_url || '/images/products/rice.jpg',
+    });
+    setManualTranslations({
+      ta: Boolean(draft.name_ta.trim()),
+      hi: Boolean(draft.name_hi.trim()),
+    });
+    setTranslationFeedback(null);
+    setFormError(null);
+    setQuickAddOpen(false);
     setModalOpen(true);
   };
 
@@ -203,9 +247,13 @@ export function AdminProducts({ products, categories, onRefresh }: AdminProducts
       description_hi: product.description_hi || '',
       image_url: product.image_url || '/images/products/rice.jpg',
       original_price: String(product.original_price),
-      offer_price: String(product.offer_price),
-      offer_start_date: product.offer_start_date,
-      offer_expiry_date: product.offer_expiry_date,
+      offer_price:
+        product.offer_price > 0 && product.offer_price < product.original_price
+          ? String(product.offer_price)
+          : '',
+      offer_start_date: product.offer_start_date || '',
+      offer_expiry_date: product.offer_expiry_date || '',
+      offer_enabled: product.offer_enabled !== false,
       deal_tag: product.deal_tag,
       is_published: product.is_published,
       is_featured: product.is_featured,
@@ -222,7 +270,8 @@ export function AdminProducts({ products, categories, onRefresh }: AdminProducts
                 weight_unit: isPreset ? vUnitUpper : 'CUSTOM',
                 custom_unit: isPreset ? '' : v.weight_unit,
                 mrp_price: String(v.mrp_price),
-                offer_price: String(v.offer_price),
+                offer_price:
+                  v.offer_price > 0 && v.offer_price < v.mrp_price ? String(v.offer_price) : '',
                 cost_price: v.cost_price !== null && v.cost_price !== undefined ? String(v.cost_price) : '',
                 stock_quantity: String(v.stock_quantity),
                 sku: v.sku || '',
@@ -231,13 +280,69 @@ export function AdminProducts({ products, categories, onRefresh }: AdminProducts
                 image_url: v.image_url || '',
                 offer_start_date: v.offer_start_date || '',
                 offer_expiry_date: v.offer_expiry_date || '',
+                offer_enabled: v.offer_enabled !== false,
                 is_active: v.is_active,
               };
             })
           : [createEmptyVariantRow(VARIANT_QUICK_PRESETS[0])],
     });
     setFormError(null);
+    setTranslationFeedback(null);
+    setManualTranslations({
+      ta: Boolean(product.name_ta?.trim()),
+      hi: Boolean(product.name_hi?.trim()),
+    });
     setModalOpen(true);
+  };
+
+  const handleGenerateTranslations = async () => {
+    const englishName = form.name.trim();
+    if (!englishName) {
+      setTranslationFeedback({
+        type: 'error',
+        message: 'Enter an English product name first before generating translations.',
+      });
+      return;
+    }
+
+    const hasExistingOrManual =
+      (manualTranslations.ta && Boolean(form.name_ta.trim())) ||
+      (manualTranslations.hi && Boolean(form.name_hi.trim()));
+    if (
+      hasExistingOrManual &&
+      !window.confirm('Existing or manually edited Tamil/Hindi names will be overwritten. Continue?')
+    ) {
+      return;
+    }
+
+    setTranslating(true);
+    setTranslationFeedback(null);
+    try {
+      const res = await translateProductName({
+        name: englishName,
+        brand: form.brand.trim(),
+      });
+      setForm((prev) => ({
+        ...prev,
+        name_ta: res.name_ta,
+        name_hi: res.name_hi,
+      }));
+      setManualTranslations({ ta: false, hi: false });
+      setTranslationFeedback({
+        type: 'success',
+        message: 'Tamil & Hindi names generated. You can edit either field before saving.',
+      });
+    } catch (err) {
+      setTranslationFeedback({
+        type: 'error',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Unable to generate translations. You can enter Tamil and Hindi names manually.',
+      });
+    } finally {
+      setTranslating(false);
+    }
   };
 
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -284,8 +389,8 @@ export function AdminProducts({ products, categories, onRefresh }: AdminProducts
       setFormError('Product name and brand are required.');
       return;
     }
-    if (!form.offer_start_date || !form.offer_expiry_date || form.offer_expiry_date < form.offer_start_date) {
-      setFormError('Offer expiry date must be on or after the start date.');
+    if (form.offer_start_date && form.offer_expiry_date && form.offer_expiry_date <= form.offer_start_date) {
+      setFormError('Offer expiry date must be later than the start date.');
       return;
     }
 
@@ -305,7 +410,8 @@ export function AdminProducts({ products, categories, onRefresh }: AdminProducts
       for (let i = 0; i < form.variants.length; i++) {
         const v = form.variants[i];
         const mrp = Number(v.mrp_price);
-        const offer = Number(v.offer_price);
+        const hasVarOffer = v.offer_price.trim() !== '';
+        const offer = hasVarOffer ? Number(v.offer_price) : mrp;
         const stock = Math.max(0, Math.floor(Number(v.stock_quantity) || 0));
         const unit =
           v.weight_unit === 'CUSTOM' ? (v.custom_unit.trim() || 'UNIT').toUpperCase() : v.weight_unit;
@@ -316,16 +422,16 @@ export function AdminProducts({ products, categories, onRefresh }: AdminProducts
           setFormError(`Variant #${i + 1}: Please enter a variant name or weight.`);
           return;
         }
-        if (!(mrp > 0) || !(offer > 0)) {
-          setFormError(`Variant "${vName}": MRP and Offer Price must be greater than zero.`);
+        if (!(mrp > 0)) {
+          setFormError(`Variant "${vName}": MRP must be greater than zero.`);
           return;
         }
-        if (offer > mrp) {
-          setFormError(`Variant "${vName}": Offer Price cannot exceed MRP.`);
+        if (hasVarOffer && (!(offer > 0) || offer >= mrp)) {
+          setFormError(`Variant "${vName}": Offer price must be greater than zero and lower than MRP.`);
           return;
         }
-        if (v.offer_start_date && v.offer_expiry_date && v.offer_expiry_date < v.offer_start_date) {
-          setFormError(`Variant "${vName}": Expiry date must be after start date.`);
+        if (v.offer_start_date && v.offer_expiry_date && v.offer_expiry_date <= v.offer_start_date) {
+          setFormError(`Variant "${vName}": Expiry date must be later than start date.`);
           return;
         }
 
@@ -342,8 +448,9 @@ export function AdminProducts({ products, categories, onRefresh }: AdminProducts
           barcode: v.barcode.trim() || null,
           expiry_date: v.expiry_date || null,
           image_url: v.image_url.trim() || null,
-          offer_start_date: v.offer_start_date || null,
-          offer_expiry_date: v.offer_expiry_date || null,
+          offer_start_date: hasVarOffer ? (v.offer_start_date || null) : null,
+          offer_expiry_date: hasVarOffer ? (v.offer_expiry_date || null) : null,
+          offer_enabled: hasVarOffer ? v.offer_enabled : false,
           is_active: v.is_active,
           display_order: i + 1,
         });
@@ -382,6 +489,7 @@ export function AdminProducts({ products, categories, onRefresh }: AdminProducts
         offer_price: minOfferVar.offer_price,
         offer_start_date: form.offer_start_date,
         offer_expiry_date: form.offer_expiry_date,
+        offer_enabled: form.offer_enabled,
         deal_tag: form.deal_tag,
         is_published: form.is_published,
         is_featured: form.is_featured,
@@ -390,19 +498,20 @@ export function AdminProducts({ products, categories, onRefresh }: AdminProducts
       };
     } else {
       const orig = Number(form.original_price);
-      const offer = Number(form.offer_price);
+      const hasOfferPrice = form.offer_price.trim() !== '';
+      const offer = hasOfferPrice ? Number(form.offer_price) : orig;
       const stock = Math.max(0, Math.floor(Number(form.stock_quantity) || 0));
 
       if (!form.quantity_label.trim()) {
         setFormError('Pack size / weight is required for a single product.');
         return;
       }
-      if (!(orig > 0) || !(offer > 0)) {
-        setFormError('MRP and Offer Price must be greater than zero.');
+      if (!(orig > 0)) {
+        setFormError('MRP must be greater than zero.');
         return;
       }
-      if (offer > orig) {
-        setFormError('Offer price cannot exceed MRP.');
+      if (hasOfferPrice && (!(offer > 0) || offer >= orig)) {
+        setFormError('Offer price must be greater than zero and lower than MRP.');
         return;
       }
 
@@ -426,8 +535,9 @@ export function AdminProducts({ products, categories, onRefresh }: AdminProducts
         image_url: form.image_url.trim() || '/images/products/rice.jpg',
         original_price: orig,
         offer_price: offer,
-        offer_start_date: form.offer_start_date,
-        offer_expiry_date: form.offer_expiry_date,
+        offer_start_date: hasOfferPrice ? form.offer_start_date : '',
+        offer_expiry_date: hasOfferPrice ? form.offer_expiry_date : '',
+        offer_enabled: hasOfferPrice ? form.offer_enabled : false,
         deal_tag: form.deal_tag,
         is_published: form.is_published,
         is_featured: form.is_featured,
@@ -476,6 +586,7 @@ export function AdminProducts({ products, categories, onRefresh }: AdminProducts
         offer_price: product.offer_price,
         offer_start_date: product.offer_start_date,
         offer_expiry_date: product.offer_expiry_date,
+        offer_enabled: product.offer_enabled !== false,
         deal_tag: product.deal_tag,
         is_published: !product.is_published,
         is_featured: product.is_featured,
@@ -493,6 +604,7 @@ export function AdminProducts({ products, categories, onRefresh }: AdminProducts
           image_url: v.image_url,
           offer_start_date: v.offer_start_date,
           offer_expiry_date: v.offer_expiry_date,
+          offer_enabled: v.offer_enabled !== false,
           is_active: v.is_active,
           display_order: v.display_order || i + 1,
         })),
@@ -535,6 +647,18 @@ export function AdminProducts({ products, categories, onRefresh }: AdminProducts
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
+            onClick={() => setQuickAddOpen((prev) => !prev)}
+            className={`inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-bold uppercase tracking-wider transition-colors ${
+              quickAddOpen
+                ? 'bg-[#D4AF37] border-[#F5D76E] text-[#0B0B0B]'
+                : 'border-[#D4AF37]/45 bg-[#151515] text-[#F5D76E] hover:bg-[#D4AF37] hover:text-[#0B0B0B]'
+            }`}
+          >
+            <Zap className="h-4 w-4" />
+            Quick Add
+          </button>
+          <button
+            type="button"
             onClick={() => setBulkModalOpen(true)}
             className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#D4AF37]/45 bg-[#151515] px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-[#F5D76E] hover:bg-[#D4AF37] hover:text-[#0B0B0B] transition-colors"
           >
@@ -552,11 +676,20 @@ export function AdminProducts({ products, categories, onRefresh }: AdminProducts
         </div>
       </div>
 
+      {quickAddOpen && (
+        <QuickAddProductPanel
+          categories={categories}
+          onCreated={onRefresh}
+          onClose={() => setQuickAddOpen(false)}
+          onOpenDetailed={openDetailedFromQuickDraft}
+        />
+      )}
+
       {/* Mobile Product Cards */}
       <div className="md:hidden space-y-3">
         {filteredProducts.map((p) => {
-          const expired = isOfferExpired(p);
-          const live = isOfferCurrentlyActive(p);
+          const pricing = getEffectiveProductPricing(p);
+          const offerStatus = p.offer_status || pricing.offerStatus;
           const variants = p.variants || [];
           const activeVars = variants.filter((v) => v.is_active);
           const totalStock = p.has_variants
@@ -583,14 +716,23 @@ export function AdminProducts({ products, categories, onRefresh }: AdminProducts
                     <span className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold ${totalStock <= 0 ? 'bg-red-500/15 text-red-300' : lowStock ? 'bg-amber-500/15 text-amber-300' : 'bg-emerald-500/15 text-emerald-300'}`}>
                       {totalStock} left
                     </span>
-                    {!p.is_published ? (
+                    {!p.is_published && (
                       <span className="inline-flex rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-semibold text-[#BDBDBD]">Unpublished</span>
-                    ) : expired ? (
+                    )}
+                    {offerStatus === 'active' && (
+                      <span className="inline-flex rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">Active Offer</span>
+                    )}
+                    {offerStatus === 'upcoming' && (
+                      <span className="inline-flex rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-semibold text-sky-300">Upcoming</span>
+                    )}
+                    {offerStatus === 'expired' && (
                       <span className="inline-flex rounded-full bg-red-500/15 px-2 py-0.5 text-[10px] font-semibold text-red-300">Expired</span>
-                    ) : live ? (
-                      <span className="inline-flex rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">Active</span>
-                    ) : (
-                      <span className="inline-flex rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">Scheduled</span>
+                    )}
+                    {offerStatus === 'disabled' && (
+                      <span className="inline-flex rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">Disabled</span>
+                    )}
+                    {offerStatus === 'none' && (
+                      <span className="inline-flex rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-semibold text-[#BDBDBD]">No offer</span>
                     )}
                   </div>
                 </div>
@@ -605,7 +747,7 @@ export function AdminProducts({ products, categories, onRefresh }: AdminProducts
                     <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-[#BDBDBD]">
                       {variants.map((v) => (
                         <span key={v.id}>
-                          {v.variant_name}: <strong className="text-[#F5D76E]">{formatCurrency(v.offer_price)}</strong> ({v.stock_quantity})
+                          {v.variant_name}: <strong className="text-[#F5D76E]">{formatCurrency(getEffectiveProductPricing(p, v).sellingPrice)}</strong> ({v.stock_quantity})
                         </span>
                       ))}
                     </div>
@@ -613,10 +755,17 @@ export function AdminProducts({ products, categories, onRefresh }: AdminProducts
                 ) : (
                   <div className="flex items-center justify-between gap-2">
                     <span>
-                      <strong className="text-[#F5D76E]">{formatCurrency(p.offer_price)}</strong>{' '}
-                      <span className="line-through text-[#BDBDBD]">{formatCurrency(p.original_price)}</span>
+                      <strong className="text-[#F5D76E]">{formatCurrency(pricing.sellingPrice)}</strong>
+                      {pricing.isOfferActive && pricing.mrp > pricing.sellingPrice && (
+                        <>
+                          {' '}
+                          <span className="line-through text-[#BDBDBD]">{formatCurrency(pricing.mrp)}</span>
+                        </>
+                      )}
                     </span>
-                    <span className="text-emerald-400 font-semibold">{p.discount_percentage}% OFF</span>
+                    {pricing.isOfferActive && pricing.discountPercentage > 0 && (
+                      <span className="text-emerald-400 font-semibold">{pricing.discountPercentage}% OFF</span>
+                    )}
                   </div>
                 )}
               </div>
@@ -670,8 +819,8 @@ export function AdminProducts({ products, categories, onRefresh }: AdminProducts
             </thead>
             <tbody className="divide-y divide-white/5">
               {filteredProducts.map((p) => {
-                const expired = isOfferExpired(p);
-                const live = isOfferCurrentlyActive(p);
+                const pricing = getEffectiveProductPricing(p);
+                const offerStatus = p.offer_status || pricing.offerStatus;
                 const variants = p.variants || [];
                 const activeVars = variants.filter((v) => v.is_active);
                 const totalStock = p.has_variants
@@ -716,7 +865,7 @@ export function AdminProducts({ products, categories, onRefresh }: AdminProducts
                               <div key={v.id}>
                                 {v.variant_name}:{' '}
                                 <span className="text-[#F5D76E] font-semibold">
-                                  {formatCurrency(v.offer_price)}
+                                  {formatCurrency(getEffectiveProductPricing(p, v).sellingPrice)}
                                 </span>{' '}
                                 ({v.stock_quantity} qty)
                               </div>
@@ -730,13 +879,21 @@ export function AdminProducts({ products, categories, onRefresh }: AdminProducts
                         </div>
                       ) : (
                         <>
-                          <span className="font-bold text-[#F5D76E]">{formatCurrency(p.offer_price)}</span>
-                          <span className="ml-2 text-xs text-[#BDBDBD] line-through">
-                            {formatCurrency(p.original_price)}
-                          </span>
-                          <span className="block text-[11px] font-semibold text-emerald-400">
-                            {p.discount_percentage}% OFF • till {formatDateShort(p.offer_expiry_date)}
-                          </span>
+                          <span className="font-bold text-[#F5D76E]">{formatCurrency(pricing.sellingPrice)}</span>
+                          {pricing.isOfferActive && pricing.mrp > pricing.sellingPrice && (
+                            <span className="ml-2 text-xs text-[#BDBDBD] line-through">
+                              {formatCurrency(pricing.mrp)}
+                            </span>
+                          )}
+                          {pricing.isOfferActive && pricing.discountPercentage > 0 ? (
+                            <span className="block text-[11px] font-semibold text-emerald-400">
+                              {pricing.discountPercentage}% OFF{p.offer_expiry_date ? ` • till ${formatDateShort(p.offer_expiry_date)}` : ''}
+                            </span>
+                          ) : (
+                            <span className="block text-[11px] text-[#BDBDBD]/70">
+                              MRP: {formatCurrency(pricing.mrp)}
+                            </span>
+                          )}
                         </>
                       )}
                     </td>
@@ -754,23 +911,38 @@ export function AdminProducts({ products, categories, onRefresh }: AdminProducts
                       </span>
                     </td>
                     <td className="py-3.5 px-4">
-                      {!p.is_published ? (
-                        <span className="inline-flex rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-[#BDBDBD]">
-                          Unpublished
-                        </span>
-                      ) : expired ? (
-                        <span className="inline-flex rounded-full bg-red-500/15 border border-red-500/30 px-2.5 py-1 text-[11px] font-semibold text-red-300">
-                          Expired
-                        </span>
-                      ) : live ? (
-                        <span className="inline-flex rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-1 text-[11px] font-semibold text-emerald-300">
-                          Active
-                        </span>
-                      ) : (
-                        <span className="inline-flex rounded-full bg-amber-500/15 border border-amber-500/30 px-2.5 py-1 text-[11px] font-semibold text-amber-300">
-                          Scheduled
-                        </span>
-                      )}
+                      <div className="flex flex-col items-start gap-1">
+                        {!p.is_published && (
+                          <span className="inline-flex rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-semibold text-[#BDBDBD]">
+                            Unpublished
+                          </span>
+                        )}
+                        {offerStatus === 'active' && (
+                          <span className="inline-flex rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">
+                            Active
+                          </span>
+                        )}
+                        {offerStatus === 'upcoming' && (
+                          <span className="inline-flex rounded-full bg-sky-500/15 border border-sky-500/30 px-2.5 py-0.5 text-[11px] font-semibold text-sky-300">
+                            Upcoming
+                          </span>
+                        )}
+                        {offerStatus === 'expired' && (
+                          <span className="inline-flex rounded-full bg-red-500/15 border border-red-500/30 px-2.5 py-0.5 text-[11px] font-semibold text-red-300">
+                            Expired
+                          </span>
+                        )}
+                        {offerStatus === 'disabled' && (
+                          <span className="inline-flex rounded-full bg-amber-500/15 border border-amber-500/30 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300">
+                            Disabled
+                          </span>
+                        )}
+                        {offerStatus === 'none' && (
+                          <span className="inline-flex rounded-full bg-white/10 border border-white/15 px-2.5 py-0.5 text-[11px] font-semibold text-[#BDBDBD]">
+                            No offer
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="py-3.5 px-4 text-right">
                       <div className="inline-flex items-center gap-1.5">
@@ -1045,13 +1217,13 @@ export function AdminProducts({ products, categories, onRefresh }: AdminProducts
                       </div>
                       <div>
                         <label className="block text-xs font-semibold uppercase tracking-wider text-[#D4AF37] mb-1">
-                          Offer Price (₹) *
+                          Offer Price (₹) (Optional)
                         </label>
                         <input
                           type="number"
                           step="0.01"
-                          min="1"
-                          required
+                          min="0.01"
+                          placeholder="Leave empty for no offer"
                           value={form.offer_price}
                           onChange={(e) => setForm({ ...form, offer_price: e.target.value })}
                           className="w-full rounded-xl bg-[#151515] border border-[#D4AF37]/30 px-3.5 py-2 text-sm text-white"
@@ -1251,18 +1423,17 @@ export function AdminProducts({ products, categories, onRefresh }: AdminProducts
 
                               <div>
                                 <label className="block text-[11px] font-semibold text-[#D4AF37] mb-1">
-                                  Offer Price (₹) *
+                                  Offer Price (₹) (Optional)
                                 </label>
                                 <input
                                   type="number"
                                   step="0.01"
-                                  min="1"
-                                  required
+                                  min="0.01"
                                   value={v.offer_price}
                                   onChange={(e) =>
                                     updateVariantRow(idx, { offer_price: e.target.value })
                                   }
-                                  placeholder="360"
+                                  placeholder="Optional"
                                   className="w-full rounded-lg bg-[#0B0B0B] border border-white/15 px-3 py-2 text-xs text-white"
                                 />
                               </div>
@@ -1379,32 +1550,59 @@ export function AdminProducts({ products, categories, onRefresh }: AdminProducts
                 )}
               </div>
 
-              {/* Dates, Tag, Low Stock Threshold */}
-              <div className="grid sm:grid-cols-4 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold uppercase tracking-wider text-[#D4AF37] mb-1">
-                    Offer Start Date *
+              {/* Dates, Tag, Offer Controls */}
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-white cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={form.offer_enabled}
+                      onChange={(e) => setForm({ ...form, offer_enabled: e.target.checked })}
+                      className="rounded border-[#D4AF37]/40 bg-[#0B0B0B] text-[#D4AF37]"
+                    />
+                    Enable Offer Pricing
                   </label>
-                  <input
-                    type="date"
-                    required
-                    value={form.offer_start_date}
-                    onChange={(e) => setForm({ ...form, offer_start_date: e.target.value })}
-                    className="w-full rounded-xl bg-[#0B0B0B] border border-[#D4AF37]/30 px-3 py-2 text-sm text-white"
-                  />
+                  {(form.offer_price.trim() !== '' || form.offer_start_date || form.offer_expiry_date) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setForm({
+                          ...form,
+                          offer_price: '',
+                          offer_start_date: '',
+                          offer_expiry_date: '',
+                          offer_enabled: false,
+                        })
+                      }
+                      className="rounded-lg border border-red-500/35 bg-red-500/10 px-2.5 py-1 text-[11px] font-semibold text-red-300 hover:bg-red-500/20"
+                    >
+                      Remove Offer
+                    </button>
+                  )}
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold uppercase tracking-wider text-[#D4AF37] mb-1">
-                    Offer Expiry Date *
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={form.offer_expiry_date}
-                    onChange={(e) => setForm({ ...form, offer_expiry_date: e.target.value })}
-                    className="w-full rounded-xl bg-[#0B0B0B] border border-[#D4AF37]/30 px-3 py-2 text-sm text-white"
-                  />
-                </div>
+                <div className="grid sm:grid-cols-4 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold uppercase tracking-wider text-[#D4AF37] mb-1">
+                      Offer Start Date
+                    </label>
+                    <input
+                      type="date"
+                      value={form.offer_start_date}
+                      onChange={(e) => setForm({ ...form, offer_start_date: e.target.value })}
+                      className="w-full rounded-xl bg-[#0B0B0B] border border-[#D4AF37]/30 px-3 py-2 text-sm text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold uppercase tracking-wider text-[#D4AF37] mb-1">
+                      Offer Expiry Date
+                    </label>
+                    <input
+                      type="date"
+                      value={form.offer_expiry_date}
+                      onChange={(e) => setForm({ ...form, offer_expiry_date: e.target.value })}
+                      className="w-full rounded-xl bg-[#0B0B0B] border border-[#D4AF37]/30 px-3 py-2 text-sm text-white"
+                    />
+                  </div>
                 <div>
                   <label className="block text-xs font-semibold uppercase tracking-wider text-[#D4AF37] mb-1">
                     Offer Section Tag
@@ -1432,6 +1630,7 @@ export function AdminProducts({ products, categories, onRefresh }: AdminProducts
                     onChange={(e) => setForm({ ...form, low_stock_threshold: e.target.value })}
                     className="w-full rounded-xl bg-[#0B0B0B] border border-[#D4AF37]/30 px-3 py-2 text-sm text-white"
                   />
+                </div>
                 </div>
               </div>
 
@@ -1502,9 +1701,40 @@ export function AdminProducts({ products, categories, onRefresh }: AdminProducts
 
               {/* Tamil & Hindi Translations */}
               <div className="rounded-2xl bg-[#0B0B0B] border border-[#D4AF37]/25 p-4 space-y-3">
-                <p className="text-xs font-bold uppercase tracking-wider text-[#F5D76E]">
-                  Product Translations (Tamil &amp; Hindi — Brand stays unchanged)
-                </p>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <p className="text-xs font-bold uppercase tracking-wider text-[#F5D76E]">
+                    Product Translations (Tamil &amp; Hindi — Brand stays unchanged)
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void handleGenerateTranslations()}
+                    disabled={translating || !form.name.trim()}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#D4AF37]/45 bg-[#151515] px-3 py-1.5 text-xs font-semibold text-[#F5D76E] hover:bg-[#D4AF37] hover:text-[#0B0B0B] disabled:opacity-50 transition-colors"
+                  >
+                    {translating ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        Generating...
+                      </>
+                    ) : (
+                      <>
+                        <Languages className="h-3.5 w-3.5" />
+                        Generate Tamil &amp; Hindi Names
+                      </>
+                    )}
+                  </button>
+                </div>
+                {translationFeedback && (
+                  <div
+                    className={`rounded-xl border px-3 py-2 text-xs ${
+                      translationFeedback.type === 'success'
+                        ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                        : 'border-amber-500/35 bg-amber-500/10 text-amber-200'
+                    }`}
+                  >
+                    {translationFeedback.message}
+                  </div>
+                )}
                 <div className="grid sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[11px] font-semibold text-[#D4AF37] mb-1">
@@ -1513,7 +1743,10 @@ export function AdminProducts({ products, categories, onRefresh }: AdminProducts
                     <input
                       type="text"
                       value={form.name_ta}
-                      onChange={(e) => setForm({ ...form, name_ta: e.target.value })}
+                      onChange={(e) => {
+                        setForm({ ...form, name_ta: e.target.value });
+                        setManualTranslations((prev) => ({ ...prev, ta: true }));
+                      }}
                       placeholder="Falls back to English if blank"
                       className="w-full rounded-lg bg-[#151515] border border-white/15 px-3 py-2 text-xs text-white"
                     />
@@ -1525,7 +1758,10 @@ export function AdminProducts({ products, categories, onRefresh }: AdminProducts
                     <input
                       type="text"
                       value={form.name_hi}
-                      onChange={(e) => setForm({ ...form, name_hi: e.target.value })}
+                      onChange={(e) => {
+                        setForm({ ...form, name_hi: e.target.value });
+                        setManualTranslations((prev) => ({ ...prev, hi: true }));
+                      }}
                       placeholder="Falls back to English if blank"
                       className="w-full rounded-lg bg-[#151515] border border-white/15 px-3 py-2 text-xs text-white"
                     />
