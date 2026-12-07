@@ -16,7 +16,6 @@ import {
 
 type SortOption = 'name_asc' | 'featured' | 'popularity' | 'discount_desc' | 'price_asc' | 'price_desc' | 'rating_desc';
 type AvailabilityFilter = 'in_stock' | 'low_stock' | 'all_published';
-const PAGE_SIZE = 12;
 
 export function ProductsPage() {
   const { t, i18n } = useTranslation();
@@ -33,11 +32,6 @@ export function ProductsPage() {
   const [availability, setAvailability] = useState<AvailabilityFilter>('in_stock');
   const [sortBy, setSortBy] = useState<SortOption>('name_asc');
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
-
-  useEffect(() => {
-    setVisibleCount(PAGE_SIZE);
-  }, [search, categorySlug, brandFilter, maxPrice, minDiscount, availability, sortBy]);
 
   useEffect(() => {
     setSearch(searchParams.get('q') || '');
@@ -323,21 +317,10 @@ export function ProductsPage() {
         ) : (
           <>
             <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-5">
-              {filtered.slice(0, visibleCount).map((product) => (
+              {filtered.map((product) => (
                 <ProductCard key={product.id} product={product} onShare={handleShare} />
               ))}
             </div>
-            {filtered.length > visibleCount && (
-              <div className="mt-8 text-center">
-                <button
-                  type="button"
-                  onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
-                  className="inline-flex items-center justify-center rounded-xl border border-[#D4AF37]/45 bg-[#151515] px-6 py-3 text-xs font-bold uppercase tracking-wider text-[#F5D76E] hover:bg-[#D4AF37] hover:text-[#0B0B0B] transition-colors min-h-[44px]"
-                >
-                  {t('catalog.loadMore', { remaining: filtered.length - visibleCount })}
-                </button>
-              </div>
-            )}
           </>
         )}
       </div>
