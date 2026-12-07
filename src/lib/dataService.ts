@@ -40,19 +40,21 @@ const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.repl
 export const DEFAULT_SETTINGS: StoreSettings = {
   id: 1,
   store_name: 'POONTHALIR SUPERMART',
+  legal_name: null,
+  gstin: null,
   tagline: 'More Savings. More Happiness. Every Month.',
   logo_url: null,
-  phone: '+91 98765 43210',
-  whatsapp_number: '919876543210',
+  phone: '+91 9944118433',
+  whatsapp_number: '919944118433',
   email: 'care@poonthalirsupermarket.com',
-  address: '42 Anna Salai, R.S. Puram, Coimbatore, Tamil Nadu 641002',
-  maps_url: 'https://maps.google.com/?q=RS+Puram+Coimbatore+Tamil+Nadu',
+  address: 'Near India 1 ATM, Thandicombu, Dindigul, Tamil Nadu',
+  maps_url: 'https://maps.google.com/?q=Near+India+1+ATM+Thandicombu+Dindigul',
   opening_hours: 'Mon – Sun: 7:30 AM – 10:00 PM',
   instagram_url: 'https://instagram.com/poonthalirsupermarket',
   facebook_url: 'https://facebook.com/poonthalirsupermarket',
   advance_booking_days: 7,
   pickup_instructions:
-    'Collect your packed order directly from the POONTHALIR Store Pickup Express Counter. Pay via Cash, UPI, or Card when collecting your order.',
+    'Collect your packed order from our Store Pickup Express Counter using your Order ID during your selected pickup slot.',
   timezone: 'Asia/Kolkata',
   minimum_order_value: 0,
   whatsapp_notifications_enabled: true,
@@ -151,49 +153,106 @@ function mapSupabaseProduct(row: Record<string, unknown>): Product {
 // ============================================================================
 // PUBLIC STOREFRONT & PROMOTION / LOYALTY EVALUATION
 // ============================================================================
-export async function fetchStorefrontData(): Promise<StorefrontPayload> {
-  if (isSupabaseConfigured && supabase) {
-    const [settingsRes, categoriesRes, campaignRes, productsRes, promoRes, holidaysRes] = await Promise.all([
-      supabase.from('store_settings').select('*').eq('id', 1).maybeSingle(),
-      supabase.from('categories').select('*').eq('is_active', true).order('display_order', { ascending: true }).order('name', { ascending: true }),
-      supabase.from('monthly_campaigns').select('*').eq('is_active', true).order('updated_at', { ascending: false }).limit(1).maybeSingle(),
-      supabase.from('products').select('*, categories(name, name_ta, name_hi, slug), product_variants(*)').eq('is_published', true).order('is_featured', { ascending: false }).order('created_at', { ascending: false }),
-      supabase.from('promotions').select('*').eq('is_active', true).is('target_mobile', null),
-      supabase.from('store_holidays').select('*').order('holiday_date', { ascending: true }),
-    ]);
+let inFlightStorefrontRequest: Promise<StorefrontPayload> | null = null;
 
-    if (settingsRes.error) throw settingsRes.error;
-    if (categoriesRes.error) throw categoriesRes.error;
-    if (campaignRes.error) throw campaignRes.error;
-    if (productsRes.error) throw productsRes.error;
-    if (holidaysRes.error) throw holidaysRes.error;
+function isTransientColdStartError(status?: number, err?: unknown): boolean {
+  if (typeof status === 'number') {
+    return status === 429 || status === 502 || status === 503 || status === 504;
+  }
+  if (err && typeof err === 'object') {
+    const name = (err as { name?: string }).name || '';
+    if (name === 'AbortError' || name === 'TimeoutError' || name === 'TypeError') return true;
+  }
+  return true;
+}
 
-    const products = (productsRes.data || []).map((row) => mapSupabaseProduct(row as Record<string, unknown>));
-    return {
-      settings: { ...DEFAULT_SETTINGS, ...(settingsRes.data as Partial<StoreSettings>) },
-      categories: (categoriesRes.data as Category[]) || [],
-      activeCampaign: (campaignRes.data as MonthlyCampaign) || null,
-      products,
-      promotions: (promoRes.data as Promotion[]) || [],
-      holidays: (holidaysRes.data as StoreHoliday[]) || [],
-      mode: 'supabase',
-    };
+function backoffWithJitterMs(attemptIndex: number): number {
+  const base = Math.min(4000, 750 * Math.pow(2, attemptIndex));
+  const jitter = base * (Math.random() * 0.4 - 0.2);
+  return Math.max(400, Math.round(base + jitter));
+}
+
+export async function fetchStorefrontData(options?: { maxAttempts?: number; timeoutMs?: number }): Promise<StorefrontPayload> {
+  if (inFlightStorefrontRequest) {
+    return inFlightStorefrontRequest;
   }
 
-  try {
-    const data = await apiRequest<Omit<StorefrontPayload, 'mode'>>('/api/storefront');
-    return { ...data, mode: 'local-api' };
-  } catch {
-    return {
-      settings: DEFAULT_SETTINGS,
-      categories: [],
-      activeCampaign: null,
-      products: [],
-      promotions: [],
-      holidays: [],
-      mode: 'unconfigured',
-    };
-  }
+  const runFetch = async (): Promise<StorefrontPayload> => {
+    if (isSupabaseConfigured && supabase) {
+      const [settingsRes, categoriesRes, campaignRes, productsRes, promoRes, holidaysRes] = await Promise.all([
+        supabase.from('store_settings').select('*').eq('id', 1).maybeSingle(),
+        supabase.from('categories').select('*').eq('is_active', true).order('display_order', { ascending: true }).order('name', { ascending: true }),
+        supabase.from('monthly_campaigns').select('*').eq('is_active', true).order('updated_at', { ascending: false }).limit(1).maybeSingle(),
+        supabase.from('products').select('*, categories(name, name_ta, name_hi, slug), product_variants(*)').eq('is_published', true).order('name', { ascending: true }),
+        supabase.from('promotions').select('*').eq('is_active', true).is('target_mobile', null),
+        supabase.from('store_holidays').select('*').order('holiday_date', { ascending: true }),
+      ]);
+
+      if (settingsRes.error) throw settingsRes.error;
+      if (categoriesRes.error) throw categoriesRes.error;
+      if (campaignRes.error) throw campaignRes.error;
+      if (productsRes.error) throw productsRes.error;
+      if (holidaysRes.error) throw holidaysRes.error;
+
+      const products = (productsRes.data || []).map((row) => mapSupabaseProduct(row as Record<string, unknown>));
+      return {
+        settings: { ...DEFAULT_SETTINGS, ...(settingsRes.data as Partial<StoreSettings>) },
+        categories: (categoriesRes.data as Category[]) || [],
+        activeCampaign: (campaignRes.data as MonthlyCampaign) || null,
+        products,
+        promotions: (promoRes.data as Promotion[]) || [],
+        holidays: (holidaysRes.data as StoreHoliday[]) || [],
+        mode: 'supabase',
+      };
+    }
+
+    const maxAttempts = Math.max(1, Math.min(5, options?.maxAttempts ?? 4));
+    const timeoutMs = Math.max(3000, options?.timeoutMs ?? 15000);
+    let lastError: Error | null = null;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const targetUrl = `${API_BASE}/api/storefront`;
+        const response = await fetch(targetUrl, {
+          method: 'GET',
+          credentials: 'include',
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        window.clearTimeout(timer);
+
+        const data = (await response.json().catch(() => ({}))) as Omit<StorefrontPayload, 'mode'> & { error?: string };
+        if (!response.ok) {
+          const errMsg = data?.error || `Storefront unavailable (${response.status})`;
+          lastError = new Error(errMsg);
+          if (attempt < maxAttempts - 1 && isTransientColdStartError(response.status)) {
+            await new Promise((r) => window.setTimeout(r, backoffWithJitterMs(attempt)));
+            continue;
+          }
+          throw lastError;
+        }
+
+        return { ...data, mode: 'local-api' };
+      } catch (err) {
+        window.clearTimeout(timer);
+        lastError = err instanceof Error ? err : new Error('Unable to reach server.');
+        if (attempt < maxAttempts - 1 && isTransientColdStartError(undefined, err)) {
+          await new Promise((r) => window.setTimeout(r, backoffWithJitterMs(attempt)));
+          continue;
+        }
+        throw lastError;
+      }
+    }
+
+    throw lastError || new Error('Unable to load store catalog.');
+  };
+
+  inFlightStorefrontRequest = runFetch().finally(() => {
+    inFlightStorefrontRequest = null;
+  });
+  return inFlightStorefrontRequest;
 }
 
 export async function evaluatePromotionsAndLoyalty(payload: {

@@ -296,6 +296,7 @@
     "savedAmount": "{{amount}} की बचत",
     "storePickup": "स्टोर पिकअप",
     "payableAtStore": "स्टोर पर देय",
+    "payableOnline": "ऑनलाइन कुल देय राशि",
     "pickupLocation": "पिकअप स्थान",
     "confirmOrder": "स्टोर पिकअप ऑर्डर कन्फर्म करें",
     "payOnline": "ऑनलाइन भुगतान करें",

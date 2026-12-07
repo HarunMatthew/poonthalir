@@ -421,6 +421,8 @@ export interface MonthlyCampaign {
 export interface StoreSettings {
   id: number;
   store_name: string;
+  legal_name?: string | null;
+  gstin?: string | null;
   tagline: string;
   logo_url: string | null;
   phone: string;

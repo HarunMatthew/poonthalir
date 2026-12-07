@@ -296,6 +296,7 @@
     "savedAmount": "{{amount}} saved",
     "storePickup": "Store Pickup",
     "payableAtStore": "Payable at Store",
+    "payableOnline": "Total Payable Online",
     "pickupLocation": "Pickup Location",
     "confirmOrder": "Confirm Store Pickup Order",
     "payOnline": "Pay Online",

@@ -1,9 +1,180 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
-import { Clock, FileText, Mail, MapPin, MessageCircle, Phone, RefreshCw, ShieldCheck } from 'lucide-react';
+import { Clock, FileText, Mail, MapPin, MessageCircle, Phone, RefreshCw, ShieldCheck, Store, Truck } from 'lucide-react';
 import { CustomerLayout } from '../components/CustomerLayout';
 import { useStorefront } from '../context/StorefrontContext';
 import { buildWhatsAppUrl } from '../lib/utils';
+
+function BusinessIdentityNote({
+  storeName,
+  legalName,
+  gstin,
+  address,
+}: {
+  storeName: string;
+  legalName?: string | null;
+  gstin?: string | null;
+  address: string;
+}) {
+  return (
+    <p className="mt-2 text-xs text-[#BDBDBD]">
+      Storefront: <strong className="text-[#F5D76E]">{storeName}</strong>
+      {legalName ? (
+        <>
+          {' '}· Registered Business / Operator: <strong className="text-white">{legalName}</strong>
+        </>
+      ) : null}
+      {gstin ? <> · GSTIN: <span className="font-mono text-white">{gstin}</span></> : null}
+      {' '}· {address}
+    </p>
+  );
+}
+
+export const AboutUsPage: React.FC = () => {
+  const { settings } = useStorefront();
+
+  return (
+    <CustomerLayout>
+      <div className="mx-auto max-w-4xl px-4 py-10 sm:py-14 space-y-6">
+        <div className="luxury-card rounded-2xl p-6 sm:p-8 border border-[#D4AF37]/30 space-y-6">
+          <div>
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#D4AF37]/15 border border-[#D4AF37]/40 px-3 py-1 text-xs font-bold uppercase tracking-wider text-[#F5D76E]">
+              <Store className="h-3.5 w-3.5" />
+              About Us
+            </span>
+            <h1 className="mt-3 font-display text-3xl sm:text-4xl font-bold text-white">
+              About {settings.store_name}
+            </h1>
+            <BusinessIdentityNote
+              storeName={settings.store_name}
+              legalName={settings.legal_name}
+              gstin={settings.gstin}
+              address={settings.address}
+            />
+          </div>
+
+          <div className="space-y-4 text-sm text-[#D4D4D4] leading-relaxed">
+            <section className="space-y-1.5">
+              <h2 className="text-base font-bold text-[#F5D76E]">1. Retail Supermarket &amp; Grocery Business</h2>
+              <p>
+                <strong>{settings.store_name}</strong> is a retail supermarket and daily grocery store serving customers with staple foods, rice and grains, dals and pulses, cooking oils, spices and masalas, dairy items, biscuits, snacks, beverages, and household essentials priced transparently in <strong>Indian Rupees (INR / ₹)</strong>.
+              </p>
+            </section>
+
+            <section className="space-y-1.5">
+              <h2 className="text-base font-bold text-[#F5D76E]">2. How Store Pickup Ordering Works</h2>
+              <p>
+                Customers browse live stock and monthly grocery offers online, reserve items for an available store pickup slot, and collect their packed order from our store counter at <strong>{settings.address}</strong> during store hours ({settings.opening_hours}).
+              </p>
+            </section>
+
+            <section className="space-y-1.5">
+              <h2 className="text-base font-bold text-[#F5D76E]">3. Business &amp; Support Details</h2>
+              <div className="rounded-xl bg-[#0B0B0B] border border-[#D4AF37]/20 p-4 space-y-1.5 text-xs sm:text-sm">
+                <p>
+                  <span className="text-[#BDBDBD]">Storefront Name:</span>{' '}
+                  <strong className="text-[#F5D76E]">{settings.store_name}</strong>
+                </p>
+                {settings.legal_name && (
+                  <p>
+                    <span className="text-[#BDBDBD]">Registered Legal Business / Operator Name:</span>{' '}
+                    <strong className="text-white">{settings.legal_name}</strong>
+                  </p>
+                )}
+                {settings.gstin && (
+                  <p>
+                    <span className="text-[#BDBDBD]">GSTIN:</span>{' '}
+                    <span className="font-mono text-white">{settings.gstin}</span>
+                  </p>
+                )}
+                <p>
+                  <span className="text-[#BDBDBD]">Store Location:</span>{' '}
+                  <span className="text-white">{settings.address}</span>
+                </p>
+                <p>
+                  <span className="text-[#BDBDBD]">Phone:</span>{' '}
+                  <a href={`tel:${settings.phone}`} className="text-[#F5D76E] underline">
+                    {settings.phone}
+                  </a>{' '}
+                  · <span className="text-[#BDBDBD]">Email:</span>{' '}
+                  <a href={`mailto:${settings.email}`} className="text-[#F5D76E] underline">
+                    {settings.email}
+                  </a>
+                </p>
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
+    </CustomerLayout>
+  );
+};
+
+export const ShippingDeliveryPage: React.FC = () => {
+  const { settings } = useStorefront();
+
+  return (
+    <CustomerLayout>
+      <div className="mx-auto max-w-4xl px-4 py-10 sm:py-14 space-y-6">
+        <div className="luxury-card rounded-2xl p-6 sm:p-8 border border-[#D4AF37]/30 space-y-6">
+          <div>
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#D4AF37]/15 border border-[#D4AF37]/40 px-3 py-1 text-xs font-bold uppercase tracking-wider text-[#F5D76E]">
+              <Truck className="h-3.5 w-3.5" />
+              Fulfillment Policy
+            </span>
+            <h1 className="mt-3 font-display text-3xl sm:text-4xl font-bold text-white">
+              Shipping &amp; Delivery Policy
+            </h1>
+            <BusinessIdentityNote
+              storeName={settings.store_name}
+              legalName={settings.legal_name}
+              gstin={settings.gstin}
+              address={settings.address}
+            />
+          </div>
+
+          <div className="space-y-4 text-sm text-[#D4D4D4] leading-relaxed">
+            <section className="space-y-1.5">
+              <h2 className="text-base font-bold text-[#F5D76E]">1. Store Pickup Fulfillment Mode</h2>
+              <p>
+                {settings.store_name} operates on an <strong>Express Store Pickup</strong> fulfillment model. Online checkout currently fulfills orders exclusively via customer collection at our store pickup counter ({settings.address}). Doorstep courier shipping or home delivery is not charged or offered through online checkout unless explicitly announced on the website.
+              </p>
+            </section>
+
+            <section className="space-y-1.5">
+              <h2 className="text-base font-bold text-[#F5D76E]">2. Pickup Timeline &amp; Slot Selection</h2>
+              <p>
+                At checkout, customers choose a pickup date (up to {settings.advance_booking_days || 7} days in advance) and an available 2-hour pickup time slot during store operating hours ({settings.opening_hours}). Same-day slots close 30 minutes prior to slot end time to ensure fresh packing.
+              </p>
+            </section>
+
+            <section className="space-y-1.5">
+              <h2 className="text-base font-bold text-[#F5D76E]">3. Shipping &amp; Handling Charges</h2>
+              <p>
+                There are <strong>zero shipping or delivery fees (₹0)</strong> for Store Pickup orders. Customers pay only the INR product total shown at checkout (less any eligible promotional or loyalty discounts).
+              </p>
+            </section>
+
+            <section className="space-y-1.5">
+              <h2 className="text-base font-bold text-[#F5D76E]">4. Order Collection Verification &amp; Unclaimed Orders</h2>
+              <p>
+                Present your <strong>Order ID</strong> and registered 10-digit mobile number at the store pickup counter. Orders are packed before your selected slot and can be tracked live on the{' '}
+                <Link to="/track-order" className="text-[#F5D76E] underline">
+                  Track Order
+                </Link>{' '}
+                page. If you cannot make your chosen slot, please call {settings.phone} to hold or reschedule collection, or request cancellation per our{' '}
+                <Link to="/refund-policy" className="text-[#F5D76E] underline">
+                  Refunds &amp; Cancellations Policy
+                </Link>
+                .
+              </p>
+            </section>
+          </div>
+        </div>
+      </div>
+    </CustomerLayout>
+  );
+};
 
 export const ContactUsPage: React.FC = () => {
   const { settings } = useStorefront();
@@ -30,6 +201,12 @@ export const ContactUsPage: React.FC = () => {
                 <MapPin className="h-4 w-4 text-[#D4AF37] shrink-0 mt-1" />
                 <span>
                   <strong className="block text-[#F5D76E]">{settings.store_name}</strong>
+                  {settings.legal_name && (
+                    <span className="block text-xs text-[#BDBDBD]">
+                      Registered Business: {settings.legal_name}
+                      {settings.gstin ? ` · GSTIN: ${settings.gstin}` : ''}
+                    </span>
+                  )}
                   {settings.address}
                 </span>
               </p>
@@ -92,16 +269,19 @@ export const TermsPage: React.FC = () => {
               Legal
             </span>
             <h1 className="mt-3 font-display text-3xl sm:text-4xl font-bold text-white">Terms &amp; Conditions</h1>
-            <p className="mt-2 text-xs text-[#BDBDBD]">
-              Operated by {settings.store_name} · {settings.address}
-            </p>
+            <BusinessIdentityNote
+              storeName={settings.store_name}
+              legalName={settings.legal_name}
+              gstin={settings.gstin}
+              address={settings.address}
+            />
           </div>
 
           <div className="space-y-4 text-sm text-[#D4D4D4] leading-relaxed">
             <section className="space-y-1.5">
               <h2 className="text-base font-bold text-[#F5D76E]">1. General &amp; Eligibility</h2>
               <p>
-                By accessing and placing orders on {settings.store_name}, you agree to these Terms &amp; Conditions. Orders may be placed by customers located in India with a valid 10-digit Indian mobile number for order confirmation and store pickup verification.
+                By accessing and placing orders on {settings.store_name}{settings.legal_name ? ` (operated by ${settings.legal_name})` : ''}, you agree to these Terms &amp; Conditions. Orders may be placed by customers located in India with a valid 10-digit Indian mobile number for order confirmation and store pickup verification.
               </p>
             </section>
 
@@ -160,9 +340,12 @@ export const RefundPolicyPage: React.FC = () => {
               Policy
             </span>
             <h1 className="mt-3 font-display text-3xl sm:text-4xl font-bold text-white">Refunds &amp; Cancellations</h1>
-            <p className="mt-2 text-xs text-[#BDBDBD]">
-              Clear cancellation and refund policy for {settings.store_name} orders.
-            </p>
+            <BusinessIdentityNote
+              storeName={settings.store_name}
+              legalName={settings.legal_name}
+              gstin={settings.gstin}
+              address={settings.address}
+            />
           </div>
 
           <div className="space-y-4 text-sm text-[#D4D4D4] leading-relaxed">
@@ -228,9 +411,12 @@ export const PrivacyPolicyPage: React.FC = () => {
               Privacy
             </span>
             <h1 className="mt-3 font-display text-3xl sm:text-4xl font-bold text-white">Privacy Policy</h1>
-            <p className="mt-2 text-xs text-[#BDBDBD]">
-              How {settings.store_name} collects and protects customer information.
-            </p>
+            <BusinessIdentityNote
+              storeName={settings.store_name}
+              legalName={settings.legal_name}
+              gstin={settings.gstin}
+              address={settings.address}
+            />
           </div>
 
           <div className="space-y-4 text-sm text-[#D4D4D4] leading-relaxed">

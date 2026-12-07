@@ -1,0 +1,16 @@
+User-agent: *
+Allow: /
+Allow: /products
+Allow: /offers
+Allow: /categories
+Allow: /about
+Allow: /contact
+Allow: /terms
+Allow: /shipping-policy
+Allow: /refund-policy
+Allow: /privacy-policy
+Disallow: /admin
+Disallow: /pay/
+Disallow: /api/
+
+Sitemap: https://poonthalir-one.vercel.app/sitemap.xml

@@ -17,6 +17,8 @@ export function AdminSettings({ settings, whatsappConfigured, cashfreeConfigured
   const { showToast } = useToast();
   const [form, setForm] = useState({
     store_name: settings.store_name,
+    legal_name: settings.legal_name || '',
+    gstin: settings.gstin || '',
     tagline: settings.tagline,
     logo_url: settings.logo_url || '',
     phone: settings.phone,
@@ -71,6 +73,8 @@ export function AdminSettings({ settings, whatsappConfigured, cashfreeConfigured
     try {
       await saveStoreSettings({
         store_name: form.store_name.trim(),
+        legal_name: form.legal_name.trim() || null,
+        gstin: form.gstin.trim().toUpperCase() || null,
         tagline: form.tagline.trim(),
         logo_url: form.logo_url.trim() || null,
         phone: form.phone.trim(),
@@ -158,6 +162,33 @@ export function AdminSettings({ settings, whatsappConfigured, cashfreeConfigured
         <div>
           <label className="block text-xs font-semibold uppercase tracking-wider text-[#D4AF37] mb-1">Store Address *</label>
           <textarea rows={2} required value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} className="w-full rounded-xl bg-[#0B0B0B] border border-[#D4AF37]/30 px-3.5 py-2 text-sm text-white" />
+        </div>
+
+        <div className="grid sm:grid-cols-2 gap-4">
+          <div>
+            <label className="block text-xs font-semibold uppercase tracking-wider text-[#D4AF37] mb-1">
+              Registered Legal Business Name (GST / PAN)
+            </label>
+            <input
+              type="text"
+              value={form.legal_name}
+              onChange={(e) => setForm({ ...form, legal_name: e.target.value })}
+              placeholder="Exact legal/proprietor name on GST/PAN"
+              className="w-full rounded-xl bg-[#0B0B0B] border border-[#D4AF37]/30 px-3.5 py-2 text-sm text-white"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold uppercase tracking-wider text-[#D4AF37] mb-1">
+              GSTIN (Optional)
+            </label>
+            <input
+              type="text"
+              value={form.gstin}
+              onChange={(e) => setForm({ ...form, gstin: e.target.value.toUpperCase() })}
+              placeholder="15-character GSTIN if applicable"
+              className="w-full rounded-xl bg-[#0B0B0B] border border-[#D4AF37]/30 px-3.5 py-2 text-sm text-white uppercase"
+            />
+          </div>
         </div>
 
         {/* Loyalty Earning & Redemption Rules */}

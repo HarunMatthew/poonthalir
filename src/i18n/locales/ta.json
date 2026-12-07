@@ -296,6 +296,7 @@
     "savedAmount": "{{amount}} சேமிப்பு",
     "storePickup": "கடை பிக்கப்",
     "payableAtStore": "கடையில் செலுத்த வேண்டியது",
+    "payableOnline": "ஆன்லைனில் செலுத்த வேண்டிய மொத்தம்",
     "pickupLocation": "பிக்கப் முகவரி",
     "confirmOrder": "பிக்கப் ஆர்டரை உறுதி செய்",
     "payOnline": "ஆன்லைனில் செலுத்தவும்",

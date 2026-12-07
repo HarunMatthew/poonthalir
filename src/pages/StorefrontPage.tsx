@@ -19,10 +19,22 @@ import {
 import { CustomerLayout, useShareProduct } from '../components/CustomerLayout';
 import { HeroSection } from '../components/HeroSection';
 import { ProductCard } from '../components/ProductCard';
+import { ProductSkeletonGrid } from '../components/ProductSkeletonGrid';
 import { ContactSection } from '../components/ContactSection';
 import { useStorefront } from '../context/StorefrontContext';
 import { useWishlist } from '../context/WishlistContext';
-import { buildWhatsAppUrl, getLocalizedCategoryName, hasActiveProductOffer, isProductAvailableForSale, sortProductsAlphabetically } from '../lib/utils';
+import { buildWhatsAppUrl, getLocalizedCategoryName, hasActiveProductOffer, isProductAvailableForSale, optimizeProductImageUrl, sortProductsAlphabetically } from '../lib/utils';
+
+const FALLBACK_CATEGORY_SHORTCUTS = [
+  { key: 'rice', name: 'Rice', query: 'Rice', image: '/images/products/rice.jpg', icon: Wheat },
+  { key: 'biscuits', name: 'Biscuits', query: 'Biscuits', image: '/images/products/biscuits.jpg', icon: ShoppingBasket },
+  { key: 'masala', name: 'Masala', query: 'Masala', image: '/images/products/flour.jpg', icon: Flame },
+  { key: 'oil', name: 'Oil', query: 'Oil', image: '/images/products/oil.jpg', icon: ShoppingBasket },
+  { key: 'snacks', name: 'Snacks', query: 'Snacks', image: '/images/products/snacks.jpg', icon: ShoppingBasket },
+  { key: 'beverages', name: 'Beverages', query: 'Tea', image: '/images/products/dairy.jpg', icon: Coffee },
+  { key: 'personal-care', name: 'Personal Care', query: 'Soap', image: '/images/products/soap.jpg', icon: Sparkles },
+  { key: 'home-care', name: 'Home Care', query: 'Detergent', image: '/images/products/detergent.jpg', icon: Home },
+] as const;
 
 const ICON_MAP: Record<string, LucideIcon> = {
   ShoppingBasket,
@@ -36,9 +48,10 @@ const ICON_MAP: Record<string, LucideIcon> = {
 
 export function StorefrontPage() {
   const { t, i18n } = useTranslation();
-  const { loading, error, settings, categories, activeCampaign, products, reload } = useStorefront();
+  const { loading, isRefreshing, isUsingCache, hasServerResponded, error, settings, categories, activeCampaign, products, reload } = useStorefront();
   const { recentIds } = useWishlist();
   const handleShare = useShareProduct();
+  const awaitingInitialCatalog = loading || (!hasServerResponded && products.length === 0 && !error);
 
   const availableProducts = useMemo(
     () => sortProductsAlphabetically(products.filter((p) => isProductAvailableForSale(p)), i18n.language),
@@ -180,38 +193,71 @@ export function StorefrontPage() {
             </Link>
           </div>
 
-          <div className="flex sm:grid sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4 overflow-x-auto sm:overflow-visible snap-x snap-mandatory pb-2 sm:pb-0 no-scrollbar">
-            {categories.slice(0, 10).map((cat) => {
-              const Icon = ICON_MAP[cat.icon_name] || ShoppingBasket;
-              return (
-                <Link
-                  key={cat.id}
-                  to={`/products?category=${encodeURIComponent(cat.slug)}`}
-                  className="group luxury-card gold-glow-hover rounded-2xl overflow-hidden flex flex-col w-[132px] sm:w-auto shrink-0 snap-start"
-                >
-                  <div className="relative h-20 sm:h-28 bg-[#101010] overflow-hidden">
-                    <img
-                      src={cat.image_url || '/images/products/rice.jpg'}
-                      alt={getLocalizedCategoryName(cat, i18n.language)}
-                      loading="lazy"
-                      className="h-full w-full object-cover opacity-75 group-hover:scale-105 transition-transform duration-500"
-                    />
-                    <div className="absolute inset-0 bg-gradient-to-t from-[#151515] via-[#151515]/30 to-transparent" />
-                    <div className="absolute top-2 left-2 inline-flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-lg bg-[#0B0B0B]/85 border border-[#D4AF37]/40 text-[#F5D76E]">
-                      <Icon className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-                    </div>
-                    <span className="absolute top-2 right-2 rounded-full bg-[#0B0B0B]/85 px-2 py-0.5 text-[10px] font-semibold text-[#BDBDBD]">
-                      {categoryCounts[cat.id] || 0}
-                    </span>
-                  </div>
-                  <div className="p-2.5 sm:p-3.5">
-                    <h3 className="text-xs sm:text-sm font-semibold text-white group-hover:text-[#F5D76E] line-clamp-1">
-                      {getLocalizedCategoryName(cat, i18n.language)}
-                    </h3>
-                  </div>
-                </Link>
-              );
-            })}
+          <div className="flex sm:grid sm:grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4 overflow-x-auto sm:overflow-visible snap-x snap-mandatory pb-2 sm:pb-0 no-scrollbar">
+            {categories.length > 0
+              ? categories.slice(0, 10).map((cat) => {
+                  const Icon = ICON_MAP[cat.icon_name] || ShoppingBasket;
+                  return (
+                    <Link
+                      key={cat.id}
+                      to={`/products?category=${encodeURIComponent(cat.slug)}`}
+                      className="group luxury-card gold-glow-hover rounded-2xl overflow-hidden flex flex-col w-[132px] sm:w-auto shrink-0 snap-start"
+                    >
+                      <div className="relative h-20 sm:h-28 bg-[#101010] overflow-hidden">
+                        <img
+                          src={optimizeProductImageUrl(cat.image_url || '/images/products/rice.jpg', 360)}
+                          alt={getLocalizedCategoryName(cat, i18n.language)}
+                          loading="lazy"
+                          decoding="async"
+                          className="h-full w-full object-cover opacity-75 group-hover:scale-105 transition-transform duration-500"
+                        />
+                        <div className="absolute inset-0 bg-gradient-to-t from-[#151515] via-[#151515]/30 to-transparent" />
+                        <div className="absolute top-2 left-2 inline-flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-lg bg-[#0B0B0B]/85 border border-[#D4AF37]/40 text-[#F5D76E]">
+                          <Icon className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                        </div>
+                        {hasServerResponded && (
+                          <span className="absolute top-2 right-2 rounded-full bg-[#0B0B0B]/85 px-2 py-0.5 text-[10px] font-semibold text-[#BDBDBD]">
+                            {categoryCounts[cat.id] || 0}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2.5 sm:p-3.5">
+                        <h3 className="text-xs sm:text-sm font-semibold text-white group-hover:text-[#F5D76E] line-clamp-1">
+                          {getLocalizedCategoryName(cat, i18n.language)}
+                        </h3>
+                      </div>
+                    </Link>
+                  );
+                })
+              : FALLBACK_CATEGORY_SHORTCUTS.map((cat) => {
+                  const Icon = cat.icon;
+                  return (
+                    <Link
+                      key={cat.key}
+                      to={`/products?q=${encodeURIComponent(cat.query)}`}
+                      className="group luxury-card gold-glow-hover rounded-2xl overflow-hidden flex flex-col w-[132px] sm:w-auto shrink-0 snap-start"
+                    >
+                      <div className="relative h-20 sm:h-28 bg-[#101010] overflow-hidden">
+                        <img
+                          src={cat.image}
+                          alt={cat.name}
+                          loading="lazy"
+                          decoding="async"
+                          className="h-full w-full object-cover opacity-75 group-hover:scale-105 transition-transform duration-500"
+                        />
+                        <div className="absolute inset-0 bg-gradient-to-t from-[#151515] via-[#151515]/30 to-transparent" />
+                        <div className="absolute top-2 left-2 inline-flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-lg bg-[#0B0B0B]/85 border border-[#D4AF37]/40 text-[#F5D76E]">
+                          <Icon className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                        </div>
+                      </div>
+                      <div className="p-2.5 sm:p-3.5">
+                        <h3 className="text-xs sm:text-sm font-semibold text-white group-hover:text-[#F5D76E] line-clamp-1">
+                          {cat.name}
+                        </h3>
+                      </div>
+                    </Link>
+                  );
+                })}
           </div>
         </div>
       </section>
@@ -242,10 +288,55 @@ export function StorefrontPage() {
         </div>
       </section>
 
+      {/* Supermarket Promotional Showcase Banner (visible cleanly even while backend wakes up) */}
+      <section className="py-6 sm:py-8 bg-[#0B0B0B] border-b border-[#D4AF37]/15">
+        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+          <div className="luxury-card rounded-2xl overflow-hidden border border-[#D4AF37]/30 relative">
+            <img
+              src={optimizeProductImageUrl(activeCampaign?.banner_url || '/images/hero-banner.jpg', 1200)}
+              alt={activeCampaign?.title || settings.store_name}
+              loading="lazy"
+              decoding="async"
+              className="absolute inset-0 h-full w-full object-cover opacity-20 pointer-events-none"
+            />
+            <div className="relative p-5 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-gradient-to-r from-[#0B0B0B]/95 via-[#121212]/90 to-[#0B0B0B]/80">
+              <div className="max-w-2xl space-y-1.5">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-[#D4AF37]/15 border border-[#D4AF37]/40 px-3 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-[#F5D76E]">
+                  <Sparkles className="h-3 w-3" />
+                  {activeCampaign?.badge_text || 'Your Everyday Supermarket'}
+                </span>
+                <h2 className="font-display text-xl sm:text-3xl font-bold text-white">
+                  {activeCampaign?.title || `${settings.store_name} — Monthly Grocery Showcase`}
+                </h2>
+                <p className="text-xs sm:text-sm text-[#BDBDBD]">
+                  {activeCampaign?.subtitle ||
+                    'Explore staples, cooking oils, spices, biscuits, snacks, and household essentials for express store pickup.'}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                <Link
+                  to="/offers"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#D4AF37] px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-[#0B0B0B] hover:bg-[#F5D76E] transition-colors"
+                >
+                  Monthly Offers
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </Link>
+                <Link
+                  to="/products"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#D4AF37]/40 bg-[#151515] px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-[#F5D76E] hover:bg-[#D4AF37]/15 transition-colors"
+                >
+                  All Products
+                </Link>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* Featured Products */}
       <section className="py-10 sm:py-16 bg-[#0B0B0B] border-b border-[#D4AF37]/15">
         <div className="mx-auto max-w-7xl px-3 sm:px-6 lg:px-8">
-          <div className="flex items-end justify-between gap-4 mb-5 sm:mb-8 px-1 sm:px-0">
+          <div className="flex flex-wrap items-end justify-between gap-4 mb-5 sm:mb-8 px-1 sm:px-0">
             <div>
               <p className="text-[11px] sm:text-xs font-semibold uppercase tracking-[0.22em] text-[#D4AF37]">
                 {t('sections.handpickedSubtitle')}
@@ -254,24 +345,33 @@ export function StorefrontPage() {
                 {t('sections.featured')} <span className="text-[#F5D76E]">{t('sections.productsAccent')}</span>
               </h2>
             </div>
-            <Link to="/products" className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#F5D76E] hover:underline shrink-0">
-              {t('sections.viewAll', { count: availableProducts.length })}
-              <ArrowRight className="h-3.5 w-3.5" />
-            </Link>
+            <div className="flex items-center gap-3">
+              {isUsingCache && isRefreshing && (
+                <span className="text-[11px] font-medium text-[#BDBDBD]">
+                  Updating live stock...
+                </span>
+              )}
+              <Link to="/products" className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#F5D76E] hover:underline shrink-0">
+                {hasServerResponded || availableProducts.length > 0
+                  ? t('sections.viewAll', { count: availableProducts.length })
+                  : 'View All'}
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+            </div>
           </div>
 
-          {loading ? (
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-5">
-              {Array.from({ length: 4 }).map((_, i) => (
-                <div key={i} className="h-64 sm:h-80 rounded-2xl bg-[#151515] animate-pulse border border-[#D4AF37]/15" />
-              ))}
-            </div>
-          ) : error ? (
+          {awaitingInitialCatalog ? (
+            <ProductSkeletonGrid count={4} message="Preparing your shopping experience..." />
+          ) : error && availableProducts.length === 0 ? (
             <div className="luxury-card rounded-2xl p-8 text-center">
-              <p className="text-sm text-red-300">{error}</p>
+              <p className="text-sm text-amber-200">Unable to reach store server right now. Please try again.</p>
               <button type="button" onClick={() => void reload()} className="mt-4 rounded-xl bg-[#D4AF37] px-5 py-2 text-xs font-bold text-[#0B0B0B]">
                 {t('toasts.retry')}
               </button>
+            </div>
+          ) : featuredProducts.length === 0 && hasServerResponded ? (
+            <div className="luxury-card rounded-2xl p-8 text-center text-sm text-[#BDBDBD]">
+              {t('catalog.emptyTitle')}
             </div>
           ) : (
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-5">
@@ -284,29 +384,35 @@ export function StorefrontPage() {
       </section>
 
       {/* Best Deals */}
-      <section className="py-10 sm:py-16 bg-[#101010] border-b border-[#D4AF37]/15">
-        <div className="mx-auto max-w-7xl px-3 sm:px-6 lg:px-8">
-          <div className="flex items-end justify-between gap-4 mb-5 sm:mb-8 px-1 sm:px-0">
-            <div>
-              <p className="text-[11px] sm:text-xs font-semibold uppercase tracking-[0.22em] text-[#D4AF37]">
-                {t('sections.maxSavingsSubtitle')}
-              </p>
-              <h2 className="mt-1 font-display text-2xl sm:text-4xl font-bold text-white">
-                {t('sections.bestDeals')} <span className="text-[#F5D76E]">{t('sections.dealsAccent')}</span>
-              </h2>
+      {(bestDeals.length > 0 || awaitingInitialCatalog) && (
+        <section className="py-10 sm:py-16 bg-[#101010] border-b border-[#D4AF37]/15">
+          <div className="mx-auto max-w-7xl px-3 sm:px-6 lg:px-8">
+            <div className="flex items-end justify-between gap-4 mb-5 sm:mb-8 px-1 sm:px-0">
+              <div>
+                <p className="text-[11px] sm:text-xs font-semibold uppercase tracking-[0.22em] text-[#D4AF37]">
+                  {t('sections.maxSavingsSubtitle')}
+                </p>
+                <h2 className="mt-1 font-display text-2xl sm:text-4xl font-bold text-white">
+                  {t('sections.bestDeals')} <span className="text-[#F5D76E]">{t('sections.dealsAccent')}</span>
+                </h2>
+              </div>
+              <Link to="/offers" className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#F5D76E] hover:underline shrink-0">
+                {t('sections.allMonthlyOffers')}
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
             </div>
-            <Link to="/offers" className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#F5D76E] hover:underline shrink-0">
-              {t('sections.allMonthlyOffers')}
-              <ArrowRight className="h-3.5 w-3.5" />
-            </Link>
+            {awaitingInitialCatalog ? (
+              <ProductSkeletonGrid count={4} message="" />
+            ) : (
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-5">
+                {bestDeals.map((product) => (
+                  <ProductCard key={product.id} product={product} onShare={handleShare} />
+                ))}
+              </div>
+            )}
           </div>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-5">
-            {bestDeals.map((product) => (
-              <ProductCard key={product.id} product={product} onShare={handleShare} />
-            ))}
-          </div>
-        </div>
-      </section>
+        </section>
+      )}
 
       {/* Popular & Repeat Buys */}
       {popularRepeatBuys.length > 0 && (
@@ -384,29 +490,35 @@ export function StorefrontPage() {
       )}
 
       {/* Recently Added Products */}
-      <section className="py-10 sm:py-16 bg-[#101010] border-b border-[#D4AF37]/15">
-        <div className="mx-auto max-w-7xl px-3 sm:px-6 lg:px-8">
-          <div className="flex items-end justify-between gap-4 mb-5 sm:mb-8 px-1 sm:px-0">
-            <div>
-              <p className="text-[11px] sm:text-xs font-semibold uppercase tracking-[0.22em] text-[#D4AF37]">
-                {t('sections.freshSubtitle')}
-              </p>
-              <h2 className="mt-1 font-display text-2xl sm:text-4xl font-bold text-white">
-                {t('sections.recentlyAdded')} <span className="text-[#F5D76E]">{t('sections.addedAccent')}</span>
-              </h2>
+      {(recentlyAdded.length > 0 || awaitingInitialCatalog) && (
+        <section className="py-10 sm:py-16 bg-[#101010] border-b border-[#D4AF37]/15">
+          <div className="mx-auto max-w-7xl px-3 sm:px-6 lg:px-8">
+            <div className="flex items-end justify-between gap-4 mb-5 sm:mb-8 px-1 sm:px-0">
+              <div>
+                <p className="text-[11px] sm:text-xs font-semibold uppercase tracking-[0.22em] text-[#D4AF37]">
+                  {t('sections.freshSubtitle')}
+                </p>
+                <h2 className="mt-1 font-display text-2xl sm:text-4xl font-bold text-white">
+                  {t('sections.recentlyAdded')} <span className="text-[#F5D76E]">{t('sections.addedAccent')}</span>
+                </h2>
+              </div>
+              <Link to="/products" className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#F5D76E] hover:underline shrink-0">
+                {t('sections.browseCatalogue')}
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
             </div>
-            <Link to="/products" className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#F5D76E] hover:underline shrink-0">
-              {t('sections.browseCatalogue')}
-              <ArrowRight className="h-3.5 w-3.5" />
-            </Link>
+            {awaitingInitialCatalog ? (
+              <ProductSkeletonGrid count={4} message="" />
+            ) : (
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-5">
+                {recentlyAdded.map((product) => (
+                  <ProductCard key={product.id} product={product} onShare={handleShare} />
+                ))}
+              </div>
+            )}
           </div>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-5">
-            {recentlyAdded.map((product) => (
-              <ProductCard key={product.id} product={product} onShare={handleShare} />
-            ))}
-          </div>
-        </div>
-      </section>
+        </section>
+      )}
 
       {/* Recently Viewed Products */}
       {recentlyViewed.length > 0 && (

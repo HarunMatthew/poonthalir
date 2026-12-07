@@ -11,6 +11,7 @@ import {
   getEffectiveProductPricing,
   getLocalizedProductCategoryName,
   getLocalizedProductName,
+  optimizeProductImageUrl,
 } from '../lib/utils';
 import { useCart } from '../context/CartContext';
 import { useWishlist } from '../context/WishlistContext';
@@ -45,7 +46,10 @@ export function ProductCard({ product, onShare }: ProductCardProps) {
     ? activeVariants.find((v) => v.id === selectedVariantId) || activeVariants[0] || null
     : null;
 
-  const displayImage = selectedVariant?.image_url || product.image_url || '/images/products/rice.jpg';
+  const displayImage = optimizeProductImageUrl(
+    selectedVariant?.image_url || product.image_url || '/images/products/rice.jpg',
+    480
+  );
   const pricing = getEffectiveProductPricing(product, selectedVariant);
   const displayMrp = pricing.mrp;
   const displaySelling = pricing.sellingPrice;
@@ -79,6 +83,7 @@ export function ProductCard({ product, onShare }: ProductCardProps) {
           src={displayImage}
           alt={`${product.brand} ${localizedName}`}
           loading="lazy"
+          decoding="async"
           className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
         />
 

@@ -670,7 +670,11 @@ export function CheckoutPage() {
             </div>
 
             <div className="flex items-baseline justify-between gap-2">
-              <span className="text-sm sm:text-base font-semibold text-white">{t('checkout.payableAtStore')}</span>
+              <span className="text-sm sm:text-base font-semibold text-white">
+                {paymentMethod === 'cashfree_upi' && cashfreeEnabled
+                  ? t('checkout.payableOnline')
+                  : t('checkout.payableAtStore')}
+              </span>
               <span className="text-xl sm:text-2xl font-bold text-[#F5D76E]">{formatCurrency(finalTotal)}</span>
             </div>
 

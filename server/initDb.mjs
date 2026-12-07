@@ -197,12 +197,14 @@ export async function initSchema(db) {
       store_name TEXT NOT NULL DEFAULT 'POONTHALIR SUPERMART',
       tagline TEXT NOT NULL DEFAULT 'More Savings. More Happiness. Every Month.',
       logo_url TEXT,
-      phone TEXT NOT NULL DEFAULT '+91 98765 43210',
-      whatsapp_number TEXT NOT NULL DEFAULT '919876543210',
+      phone TEXT NOT NULL DEFAULT '+91 9944118433',
+      whatsapp_number TEXT NOT NULL DEFAULT '919944118433',
       email TEXT DEFAULT 'care@poonthalirsupermarket.com',
-      address TEXT NOT NULL DEFAULT '42 Anna Salai, R.S. Puram, Coimbatore, Tamil Nadu 641002',
-      maps_url TEXT DEFAULT 'https://maps.google.com/?q=RS+Puram+Coimbatore+Tamil+Nadu',
+      address TEXT NOT NULL DEFAULT 'Near India 1 ATM, Thandicombu, Dindigul, Tamil Nadu',
+      maps_url TEXT DEFAULT 'https://maps.google.com/?q=Near+India+1+ATM+Thandicombu+Dindigul',
       opening_hours TEXT NOT NULL DEFAULT 'Mon – Sun: 7:30 AM – 10:00 PM',
+      legal_name TEXT,
+      gstin TEXT,
       instagram_url TEXT DEFAULT 'https://instagram.com/poonthalirsupermarket',
       facebook_url TEXT DEFAULT 'https://facebook.com/poonthalirsupermarket',
       advance_booking_days INTEGER NOT NULL DEFAULT 7,
@@ -1205,6 +1207,10 @@ export async function initSchema(db) {
   await addColIfMissing(db, 'products', 'offer_enabled', 'INTEGER NOT NULL DEFAULT 1');
   await addColIfMissing(db, 'product_variants', 'offer_enabled', 'INTEGER NOT NULL DEFAULT 1');
 
+  // Migration 008: Legal Business Identity & GSTIN Fields
+  await addColIfMissing(db, 'store_settings', 'legal_name', 'TEXT');
+  await addColIfMissing(db, 'store_settings', 'gstin', 'TEXT');
+
   await db.run('INSERT INTO schema_migrations (id) VALUES (?) ON CONFLICT DO NOTHING', '001_initial_schema');
   await db.run('INSERT INTO schema_migrations (id) VALUES (?) ON CONFLICT DO NOTHING', '002_better_auth_tables');
   await db.run('INSERT INTO schema_migrations (id) VALUES (?) ON CONFLICT DO NOTHING', '003_upi_qr_payments');
@@ -1212,6 +1218,7 @@ export async function initSchema(db) {
   await db.run('INSERT INTO schema_migrations (id) VALUES (?) ON CONFLICT DO NOTHING', '005_cashfree_payment_status');
   await db.run('INSERT INTO schema_migrations (id) VALUES (?) ON CONFLICT DO NOTHING', '006_whatsapp_business_system');
   await db.run('INSERT INTO schema_migrations (id) VALUES (?) ON CONFLICT DO NOTHING', '007_smart_pricing_offers');
+  await db.run('INSERT INTO schema_migrations (id) VALUES (?) ON CONFLICT DO NOTHING', '008_business_identity_settings');
 }
 
 export async function seedInitialData(db, { getIstNow, addDaysToIso, hashPassword }) {
@@ -1271,15 +1278,15 @@ export async function seedInitialData(db, { getIstNow, addDaysToIso, hashPasswor
       ) VALUES (1, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 7, ?, 'Asia/Kolkata', 0, 1, 'poonthalir_order_update_en', 'poonthalir_order_update_ta', 'poonthalir_order_update_hi')`,
       'POONTHALIR SUPERMART',
       'More Savings. More Happiness. Every Month.',
-      '+91 98765 43210',
-      '919876543210',
+      '+91 9944118433',
+      '919944118433',
       'care@poonthalirsupermarket.com',
-      '42 Anna Salai, R.S. Puram, Coimbatore, Tamil Nadu 641002',
-      'https://maps.google.com/?q=RS+Puram+Coimbatore+Tamil+Nadu',
+      'Near India 1 ATM, Thandicombu, Dindigul, Tamil Nadu',
+      'https://maps.google.com/?q=Near+India+1+ATM+Thandicombu+Dindigul',
       'Mon – Sun: 7:30 AM – 10:00 PM',
       'https://instagram.com/poonthalirsupermarket',
       'https://facebook.com/poonthalirsupermarket',
-      'Collect your packed order directly from the POONTHALIR Store Pickup Express Counter. Pay via Cash, UPI, or Card when collecting your order.'
+      'Collect your packed order from our Store Pickup Express Counter using your Order ID during your selected pickup slot.'
     );
   } else {
     await db.run(

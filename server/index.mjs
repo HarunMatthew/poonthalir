@@ -146,12 +146,17 @@ function buildAllowedOrigins() {
         'http://127.0.0.1:8787',
         'http://localhost:8787',
       ];
+  const prodDefaultOrigins =
+    IS_PROD && !process.env.FRONTEND_URL && extra.length === 0
+      ? ['https://poonthalir-one.vercel.app']
+      : [];
   return [
     ...new Set(
       [
         BETTER_AUTH_URL,
         process.env.RENDER_EXTERNAL_URL,
         process.env.FRONTEND_URL,
+        ...prodDefaultOrigins,
         ...extra,
         ...devOrigins,
       ]
@@ -304,9 +309,22 @@ function normalizeVariant(row, includeAdminFields = false, todayIst = getIstNow(
 async function hydrateProducts(products, { onlyActiveVariants = false, includeAdminFields = false } = {}) {
   if (!products.length) return [];
   const todayIst = getIstNow().date;
-  const allVariants = onlyActiveVariants
-    ? await db.all('SELECT * FROM product_variants WHERE is_active = 1 ORDER BY display_order ASC, mrp_price DESC')
-    : await db.all('SELECT * FROM product_variants ORDER BY display_order ASC, mrp_price DESC');
+  const [allVariants, reviewRows, salesRows] = await Promise.all([
+    onlyActiveVariants
+      ? db.all('SELECT * FROM product_variants WHERE is_active = 1 ORDER BY display_order ASC, mrp_price DESC')
+      : db.all('SELECT * FROM product_variants ORDER BY display_order ASC, mrp_price DESC'),
+    db.all(
+      `SELECT product_id, ROUND(AVG(rating), 1) AS avg_rating, COUNT(*) AS cnt
+       FROM product_reviews WHERE is_approved = 1 GROUP BY product_id`
+    ),
+    db.all(
+      `SELECT oi.product_id, SUM(oi.quantity) AS qty
+       FROM order_items oi
+       JOIN customer_orders o ON o.id = oi.order_id
+       WHERE o.order_status <> 'cancelled' AND oi.product_id IS NOT NULL
+       GROUP BY oi.product_id`
+    ),
+  ]);
 
   const variantsByProduct = {};
   for (const v of allVariants) {
@@ -315,24 +333,11 @@ async function hydrateProducts(products, { onlyActiveVariants = false, includeAd
   }
 
   const reviewMap = Object.fromEntries(
-    (
-      await db.all(
-        `SELECT product_id, ROUND(AVG(rating), 1) AS avg_rating, COUNT(*) AS cnt
-         FROM product_reviews WHERE is_approved = 1 GROUP BY product_id`
-      )
-    ).map((r) => [r.product_id, { avg: Number(r.avg_rating), cnt: Number(r.cnt) }])
+    reviewRows.map((r) => [r.product_id, { avg: Number(r.avg_rating), cnt: Number(r.cnt) }])
   );
 
   const salesMap = Object.fromEntries(
-    (
-      await db.all(
-        `SELECT oi.product_id, SUM(oi.quantity) AS qty
-         FROM order_items oi
-         JOIN customer_orders o ON o.id = oi.order_id
-         WHERE o.order_status <> 'cancelled' AND oi.product_id IS NOT NULL
-         GROUP BY oi.product_id`
-      )
-    ).map((s) => [s.product_id, Number(s.qty)])
+    salesRows.map((s) => [s.product_id, Number(s.qty)])
   );
 
   return products.map((row) => {
@@ -1127,20 +1132,34 @@ app.use(async (req, res, next) => {
     // Storefront Public Data (NEVER exposes cost_price, supplier_id, target_mobile promos, or customer mobiles)
     if (pathname === '/api/storefront' && method === 'GET') {
       const { date: todayIst } = getIstNow();
-      const settings = normalizeSettings((await db.get('SELECT * FROM store_settings WHERE id = 1')));
-      const categories = (await db.all('SELECT * FROM categories WHERE is_active = 1 ORDER BY display_order ASC, name ASC')).map(normalizeCategory);
-      const campaignRow = (await db.get('SELECT * FROM monthly_campaigns WHERE is_active = 1 ORDER BY updated_at DESC LIMIT 1'));
-      const rawProducts = (await db.all(`SELECT p.*, c.name AS category_name, c.name_ta AS category_name_ta, c.name_hi AS category_name_hi, c.slug AS category_slug
-           FROM products p LEFT JOIN categories c ON c.id = p.category_id
-           WHERE p.is_published = 1 ORDER BY lower(p.name) ASC, p.id ASC`));
+      const [settingsRow, categoriesRows, campaignRow, rawProducts, promotionsRows, holidaysRows] =
+        await Promise.all([
+          db.get('SELECT * FROM store_settings WHERE id = 1'),
+          db.all('SELECT * FROM categories WHERE is_active = 1 ORDER BY display_order ASC, name ASC'),
+          db.get('SELECT * FROM monthly_campaigns WHERE is_active = 1 ORDER BY updated_at DESC LIMIT 1'),
+          db.all(
+            `SELECT p.*, c.name AS category_name, c.name_ta AS category_name_ta, c.name_hi AS category_name_hi, c.slug AS category_slug
+             FROM products p LEFT JOIN categories c ON c.id = p.category_id
+             WHERE p.is_published = 1 ORDER BY lower(p.name) ASC, p.id ASC`
+          ),
+          db.all(
+            `SELECT * FROM promotions
+             WHERE is_active = 1 AND target_mobile IS NULL AND start_date <= ? AND end_date >= ?
+             ORDER BY created_at DESC`,
+            todayIst,
+            todayIst
+          ),
+          db.all('SELECT * FROM store_holidays ORDER BY holiday_date ASC'),
+        ]);
+
+      const settings = normalizeSettings(settingsRow);
+      const categories = categoriesRows.map(normalizeCategory);
       const products = await hydrateProducts(rawProducts, { onlyActiveVariants: true, includeAdminFields: false });
-      const promotions = (await db.all(`SELECT * FROM promotions
-           WHERE is_active = 1 AND target_mobile IS NULL AND start_date <= ? AND end_date >= ?
-           ORDER BY created_at DESC`, todayIst, todayIst))
-        .map(normalizePromo);
-      const holidays = (await db.all('SELECT * FROM store_holidays ORDER BY holiday_date ASC')).map(normalizeHoliday);
+      const promotions = promotionsRows.map(normalizePromo);
+      const holidays = holidaysRows.map(normalizeHoliday);
       const cfCfg = getCashfreeConfig();
 
+      res.setHeader('Cache-Control', 'no-store');
       return sendJson(res, 200, {
         settings,
         categories,
@@ -1658,7 +1677,24 @@ app.use(async (req, res, next) => {
       const suffix = crypto.randomUUID().slice(0, 6).toUpperCase();
       const merchantOrderId = `${order.order_number}-CF-${attemptNum}-${suffix}`;
 
-      const reqOrigin = String(req.headers.origin || process.env.BETTER_AUTH_URL || `http://${req.headers.host || 'localhost:5173'}`).replace(/\/$/, '');
+      const fwdProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+      const fwdHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim();
+      const rawHost = fwdHost || String(req.headers.host || 'localhost:5173');
+      const isLocalHost = /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(rawHost);
+      const inferredProto =
+        fwdProto || (cfCfg.mode === 'production' && !isLocalHost ? 'https' : 'http');
+      let reqOrigin = String(
+        req.headers.origin ||
+          process.env.FRONTEND_URL ||
+          (cfCfg.mode === 'production' && IS_PROD ? 'https://poonthalir-one.vercel.app' : '') ||
+          process.env.BETTER_AUTH_URL ||
+          `${inferredProto}://${rawHost}`
+      )
+        .trim()
+        .replace(/\/+$/, '');
+      if (cfCfg.mode === 'production' && reqOrigin.startsWith('http://') && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(reqOrigin)) {
+        reqOrigin = reqOrigin.replace(/^http:\/\//i, 'https://');
+      }
       const returnUrl = `${reqOrigin}/pay/cashfree/return?order_number=${encodeURIComponent(order.order_number)}&cf_order_id={order_id}`;
 
       let customerEmail = '';
@@ -3792,7 +3828,7 @@ app.use(async (req, res, next) => {
       if (pathname === '/api/admin/settings' && method === 'PUT') {
         const body = await readBody(req);
         (await db.run(`UPDATE store_settings SET
-            store_name = ?, tagline = ?, logo_url = ?, phone = ?, whatsapp_number = ?,
+            store_name = ?, legal_name = ?, gstin = ?, tagline = ?, logo_url = ?, phone = ?, whatsapp_number = ?,
             email = ?, address = ?, maps_url = ?, opening_hours = ?, instagram_url = ?, facebook_url = ?,
             advance_booking_days = ?, pickup_instructions = ?, timezone = 'Asia/Kolkata',
             minimum_order_value = ?, whatsapp_notifications_enabled = ?,
@@ -3802,6 +3838,8 @@ app.use(async (req, res, next) => {
             referral_bonus_points = ?, birthday_coupon_discount = ?,
             updated_at = datetime('now')
            WHERE id = 1`, String(body.store_name || 'POONTHALIR SUPERMART').trim(),
+          body.legal_name ? String(body.legal_name).trim() : null,
+          body.gstin ? String(body.gstin).trim().toUpperCase() : null,
           String(body.tagline || '').trim(),
           body.logo_url || null,
           String(body.phone || '').trim(),

@@ -17,6 +17,21 @@ export function formatCurrency(amount: number): string {
   }).format(amount);
 }
 
+export function optimizeProductImageUrl(url: string | null | undefined, width = 480): string {
+  const raw = String(url || '').trim();
+  if (!raw) return '/images/products/rice.jpg';
+  if (
+    raw.startsWith('https://res.cloudinary.com/') &&
+    raw.includes('/image/upload/') &&
+    !raw.includes('/image/upload/f_') &&
+    !raw.includes('/image/upload/q_') &&
+    !raw.includes('/image/upload/w_')
+  ) {
+    return raw.replace('/image/upload/', `/image/upload/f_auto,q_auto,w_${width},c_limit/`);
+  }
+  return raw;
+}
+
 export function calculateDiscount(originalPrice: number, offerPrice: number): number {
   if (!originalPrice || originalPrice <= 0 || offerPrice >= originalPrice) return 0;
   return Math.round(((originalPrice - offerPrice) / originalPrice) * 100);
@@ -429,7 +444,7 @@ export function buildWhatsAppUrl(
   offerPrice?: number,
   lang: string = 'en'
 ): string {
-  const cleanNumber = (whatsappNumber || '919876543210').replace(/[^0-9]/g, '');
+  const cleanNumber = (whatsappNumber || '919944118433').replace(/[^0-9]/g, '');
   let message = '';
   if (productName) {
     if (lang === 'ta') {

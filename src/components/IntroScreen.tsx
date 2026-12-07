@@ -190,7 +190,7 @@ export const IntroScreen: React.FC<IntroScreenProps> = ({ onComplete }) => {
 
         {/* Tagline */}
         <p className="intro-tagline-fade mt-3 sm:mt-4 text-xs min-[360px]:text-sm sm:text-base font-medium tracking-[0.18em] sm:tracking-[0.24em] uppercase text-[#E8DFC5] opacity-0">
-          Fresh Choices. Better Savings.
+          Your Everyday Supermarket
         </p>
       </div>
     </div>

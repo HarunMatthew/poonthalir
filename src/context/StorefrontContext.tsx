@@ -1,5 +1,6 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { DEFAULT_SETTINGS, fetchStorefrontData } from '../lib/dataService';
+import { loadCachedStorefront, saveCachedStorefront } from '../lib/storefrontCache';
 import type {
   BackendMode,
   Category,
@@ -13,6 +14,9 @@ import { useCart } from './CartContext';
 
 interface StorefrontContextValue {
   loading: boolean;
+  isRefreshing: boolean;
+  isUsingCache: boolean;
+  hasServerResponded: boolean;
   error: string | null;
   mode: BackendMode;
   settings: StoreSettings;
@@ -30,20 +34,33 @@ const StorefrontContext = createContext<StorefrontContextValue | null>(null);
 
 export function StorefrontProvider({ children }: { children: React.ReactNode }) {
   const { syncProducts } = useCart();
-  const [loading, setLoading] = useState(true);
+  const initialCacheRef = useRef(loadCachedStorefront());
+  const cachedInit = initialCacheRef.current;
+
+  const [loading, setLoading] = useState<boolean>(() => !cachedInit);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(true);
+  const [isUsingCache, setIsUsingCache] = useState<boolean>(() => Boolean(cachedInit));
+  const [hasServerResponded, setHasServerResponded] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [mode, setMode] = useState<BackendMode>('local-api');
-  const [settings, setSettings] = useState<StoreSettings>(DEFAULT_SETTINGS);
-  const [categories, setCategories] = useState<Category[]>([]);
-  const [activeCampaign, setActiveCampaign] = useState<MonthlyCampaign | null>(null);
-  const [products, setProducts] = useState<Product[]>([]);
-  const [promotions, setPromotions] = useState<Promotion[]>([]);
-  const [holidays, setHolidays] = useState<StoreHoliday[]>([]);
+  const [settings, setSettings] = useState<StoreSettings>(() => cachedInit?.settings || DEFAULT_SETTINGS);
+  const [categories, setCategories] = useState<Category[]>(() => cachedInit?.categories || []);
+  const [activeCampaign, setActiveCampaign] = useState<MonthlyCampaign | null>(
+    () => cachedInit?.activeCampaign || null
+  );
+  const [products, setProducts] = useState<Product[]>(() => cachedInit?.products || []);
+  const [promotions, setPromotions] = useState<Promotion[]>(() => cachedInit?.promotions || []);
+  const [holidays, setHolidays] = useState<StoreHoliday[]>(() => cachedInit?.holidays || []);
   const [cashfreeEnabled, setCashfreeEnabled] = useState(false);
   const [cashfreeMode, setCashfreeMode] = useState<'sandbox' | 'production'>('sandbox');
+  const hasCachedOrLoadedRef = useRef<boolean>(Boolean(cachedInit));
 
   const reload = useCallback(async () => {
-    setLoading(true);
+    const hasExistingCatalog = hasCachedOrLoadedRef.current;
+    if (!hasExistingCatalog) {
+      setLoading(true);
+    }
+    setIsRefreshing(true);
     setError(null);
     try {
       const payload = await fetchStorefrontData();
@@ -57,11 +74,26 @@ export function StorefrontProvider({ children }: { children: React.ReactNode }) 
       setCashfreeEnabled(!isSupabase && Boolean(payload.cashfree_enabled));
       setCashfreeMode(payload.cashfree_mode === 'production' ? 'production' : 'sandbox');
       setMode(payload.mode);
+      setHasServerResponded(true);
+      setIsUsingCache(false);
+      hasCachedOrLoadedRef.current = true;
+
+      saveCachedStorefront({
+        settings: payload.settings,
+        categories: payload.categories,
+        activeCampaign: payload.activeCampaign,
+        products: payload.products,
+        promotions: payload.promotions || [],
+        holidays: payload.holidays,
+      });
+
       syncProducts(payload.products);
     } catch (err) {
+      // Preserve existing cached products during temporary backend wake-up; report error cleanly
       setError(err instanceof Error ? err.message : 'Unable to load store catalog.');
     } finally {
       setLoading(false);
+      setIsRefreshing(false);
     }
   }, [syncProducts]);
 
@@ -73,6 +105,9 @@ export function StorefrontProvider({ children }: { children: React.ReactNode }) 
     <StorefrontContext.Provider
       value={{
         loading,
+        isRefreshing,
+        isUsingCache,
+        hasServerResponded,
         error,
         mode,
         settings,

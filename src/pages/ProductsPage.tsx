@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { ArrowUpDown, Filter, PackageOpen, Search, SlidersHorizontal, X } from 'lucide-react';
 import { CustomerLayout, useShareProduct } from '../components/CustomerLayout';
 import { ProductCard } from '../components/ProductCard';
+import { ProductSkeletonGrid } from '../components/ProductSkeletonGrid';
 import { useStorefront } from '../context/StorefrontContext';
 import {
   compareProductsAlphabetically,
@@ -19,7 +20,8 @@ const PAGE_SIZE = 12;
 
 export function ProductsPage() {
   const { t, i18n } = useTranslation();
-  const { products, categories, loading } = useStorefront();
+  const { products, categories, loading, hasServerResponded, error, reload } = useStorefront();
+  const awaitingInitialCatalog = loading || (!hasServerResponded && products.length === 0 && !error);
   const handleShare = useShareProduct();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -292,11 +294,18 @@ export function ProductsPage() {
           ))}
         </div>
 
-        {loading ? (
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-5">
-            {Array.from({ length: 8 }).map((_, i) => (
-              <div key={i} className="h-64 sm:h-80 rounded-2xl bg-[#151515] animate-pulse" />
-            ))}
+        {awaitingInitialCatalog ? (
+          <ProductSkeletonGrid count={8} message="Preparing your shopping experience..." />
+        ) : error && products.length === 0 ? (
+          <div className="luxury-card rounded-2xl p-10 text-center max-w-lg mx-auto">
+            <p className="text-sm text-amber-200">Unable to reach store server right now. Please try again.</p>
+            <button
+              type="button"
+              onClick={() => void reload()}
+              className="mt-4 rounded-xl bg-[#D4AF37] px-5 py-2.5 text-xs font-bold uppercase tracking-wider text-[#0B0B0B]"
+            >
+              {t('toasts.retry')}
+            </button>
           </div>
         ) : filtered.length === 0 ? (
           <div className="luxury-card rounded-2xl p-12 text-center max-w-lg mx-auto">
