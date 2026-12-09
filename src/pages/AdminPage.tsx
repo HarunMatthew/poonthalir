@@ -275,16 +275,18 @@ export function AdminPage({ initialTab = 'overview' }: { initialTab?: AdminTab }
                   whatsappConfigured={data.whatsappConfigured}
                   upiAttempts={data.upiAttempts}
                   cashfreePayments={data.cashfreePayments}
+                  payuPayments={data.payuPayments}
                   onRefresh={loadDashboard}
                 />
               )}
               {activeTab === 'payments' && (
                 <AdminPayments
+                  payuPayments={data.payuPayments || []}
                   cashfreePayments={data.cashfreePayments || []}
                   orders={data.orders}
                   upiAttempts={data.upiAttempts || []}
-                  cashfreeConfigured={Boolean(data.cashfreeConfigured)}
-                  cashfreeMode={data.cashfreeMode || 'sandbox'}
+                  payuConfigured={Boolean(data.payuConfigured)}
+                  payuMode={data.payuMode || 'test'}
                   onRefresh={loadDashboard}
                   onNavigateOrders={() => setActiveTab('orders')}
                 />
@@ -340,8 +342,8 @@ export function AdminPage({ initialTab = 'overview' }: { initialTab?: AdminTab }
                 <AdminSettings
                   settings={data.settings}
                   whatsappConfigured={data.whatsappConfigured}
-                  cashfreeConfigured={data.cashfreeConfigured}
-                  cashfreeMode={data.cashfreeMode}
+                  payuConfigured={data.payuConfigured}
+                  payuMode={data.payuMode}
                   onRefresh={loadDashboard}
                 />
               )}

@@ -23,12 +23,12 @@ import { useStorefront } from '../context/StorefrontContext';
 import { useCustomerAuth } from '../context/CustomerAuthContext';
 import { useToast } from '../context/ToastContext';
 import {
-  createCashfreeOrder,
+  createPayuOrder,
   createPickupOrder,
   evaluatePromotionsAndLoyalty,
   fetchPickupSlotAvailability,
 } from '../lib/dataService';
-import { loadCashfreeSdk } from '../lib/cashfreeSdk';
+import { submitPayuHostedCheckout } from '../lib/payuCheckout';
 import {
   cleanMobileDigits,
   formatCurrency,
@@ -47,7 +47,8 @@ export function CheckoutPage() {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const { items, subtotal, totalItems, totalSavings, clearCart } = useCart();
-  const { settings, holidays, cashfreeEnabled, cashfreeMode } = useStorefront();
+  const { settings, holidays, onlinePaymentEnabled, payuEnabled } = useStorefront();
+  const isPayuOnlineEnabled = payuEnabled || onlinePaymentEnabled;
   const { customer, addresses } = useCustomerAuth();
   const { showToast } = useToast();
 
@@ -86,6 +87,7 @@ export function CheckoutPage() {
 
   const [customerName, setCustomerName] = useState('');
   const [customerMobile, setCustomerMobile] = useState('');
+  const [customerEmail, setCustomerEmail] = useState('');
   const [orderNotes, setOrderNotes] = useState('');
   const [whatsappConsent, setWhatsappConsent] = useState(true);
   const [couponCode, setCouponCode] = useState(() => {
@@ -115,7 +117,10 @@ export function CheckoutPage() {
       const autoMob = customer?.mobile || defaultAddr?.mobile || '';
       if (autoMob) setCustomerMobile(autoMob);
     }
-  }, [customer, addresses, customerName, customerMobile]);
+    if (!customerEmail && customer?.email) {
+      setCustomerEmail(customer.email);
+    }
+  }, [customer, addresses, customerName, customerMobile, customerEmail]);
 
   useEffect(() => {
     if (!pickupDate) return;
@@ -198,12 +203,15 @@ export function CheckoutPage() {
   }
 
   const mobileValid = isValidIndianMobile(customerMobile);
+  const trimmedEmail = customerEmail.trim().toLowerCase();
+  const emailSyntaxValid = /^[^\s@]{1,64}@[^\s@]+\.[A-Za-z]{2,}$/.test(trimmedEmail);
   const promoDiscount = (evalRes?.auto_discount || 0) + (evalRes?.coupon_discount || 0);
   const loyaltyDiscount = evalRes?.loyalty?.loyalty_discount || 0;
   const finalTotal = evalRes ? evalRes.final_total : subtotal;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setSubmitError(null);
 
     if (belowMinimum) {
@@ -218,6 +226,16 @@ export function CheckoutPage() {
       setSubmitError(t('checkout.errMobile'));
       return;
     }
+    const resolvedMethod: PaymentMethod =
+      paymentMethod === 'payu_online' && isPayuOnlineEnabled ? 'payu_online' : 'pay_at_store';
+    if (resolvedMethod === 'payu_online' && !trimmedEmail) {
+      setSubmitError(t('checkout.errEmailRequiredForPayu'));
+      return;
+    }
+    if (trimmedEmail && !emailSyntaxValid) {
+      setSubmitError(t('checkout.errEmailInvalid'));
+      return;
+    }
     if (!pickupDate || !selectedSlotId) {
       setSubmitError(t('checkout.errSlot'));
       return;
@@ -225,14 +243,10 @@ export function CheckoutPage() {
 
     setSubmitting(true);
     try {
-      const resolvedMethod: PaymentMethod =
-        paymentMethod === 'cashfree_upi' && cashfreeEnabled
-          ? 'cashfree_upi'
-          : 'pay_at_store';
-
       const response = await createPickupOrder({
         customer_name: customerName.trim(),
         customer_mobile: cleanMobileDigits(customerMobile),
+        customer_email: trimmedEmail || undefined,
         order_notes: orderNotes.trim() || undefined,
         pickup_date: pickupDate,
         pickup_slot_id: selectedSlotId,
@@ -283,22 +297,16 @@ export function CheckoutPage() {
       }
 
       clearCart();
-      if (resolvedMethod === 'cashfree_upi') {
+      if (resolvedMethod === 'payu_online') {
         try {
-          const cfSession = await createCashfreeOrder(response.order_number);
-          const cashfree = await loadCashfreeSdk(cfSession.cashfree_mode || cashfreeMode);
-          const checkoutRes = await cashfree.checkout({
-            paymentSessionId: cfSession.payment_session_id,
-            redirectTarget: '_self',
+          const payuSession = await createPayuOrder(response.order_number, {
+            customerEmail: trimmedEmail,
           });
-          if (checkoutRes?.error) {
-            showToast(checkoutRes.error.message || t('cashfree.checkoutCancelled'), 'info');
-            navigate(`/pay/cashfree/return?order_number=${encodeURIComponent(response.order_number)}`, { replace: true });
-          }
+          submitPayuHostedCheckout(payuSession.checkout_url, payuSession.form_params);
           return;
-        } catch (cfErr) {
-          showToast(cfErr instanceof Error ? cfErr.message : t('cashfree.launchError'), 'error');
-          navigate(`/pay/cashfree/return?order_number=${encodeURIComponent(response.order_number)}`, { replace: true });
+        } catch (payuErr) {
+          showToast(payuErr instanceof Error ? payuErr.message : t('payu.launchError'), 'error');
+          navigate(`/pay/payu/return?order_number=${encodeURIComponent(response.order_number)}`, { replace: true });
           return;
         }
       }
@@ -328,7 +336,7 @@ export function CheckoutPage() {
           <p className="mt-0.5 sm:mt-1 text-xs sm:text-sm text-[#BDBDBD]">{t('checkout.subtitle')}</p>
         </div>
 
-        <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-8 items-start">
+        <form onSubmit={handleSubmit} noValidate className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-8 items-start">
           <div className="lg:col-span-7 space-y-3.5 sm:space-y-6 min-w-0 w-full">
             {/* Step 1: Pickup Date */}
             <section className="luxury-card rounded-2xl p-3.5 sm:p-6 min-w-0 w-full overflow-hidden">
@@ -461,6 +469,32 @@ export function CheckoutPage() {
                 </div>
               </div>
 
+              <div>
+                <label htmlFor="guest-email" className="block text-[11px] sm:text-xs font-semibold uppercase tracking-wider text-[#D4AF37] mb-1 sm:mb-1.5">
+                  {t('checkout.emailLabel')}{' '}
+                  <span className="normal-case font-normal text-[#BDBDBD]">
+                    {paymentMethod === 'payu_online' && isPayuOnlineEnabled
+                      ? t('checkout.emailRequiredTag')
+                      : t('checkout.emailOptionalTag')}
+                  </span>
+                </label>
+                <input
+                  id="guest-email"
+                  type="email"
+                  required={paymentMethod === 'payu_online' && isPayuOnlineEnabled}
+                  value={customerEmail}
+                  onChange={(e) => {
+                    setCustomerEmail(e.target.value);
+                    if (submitError) setSubmitError(null);
+                  }}
+                  placeholder="customer@example.com"
+                  className="w-full rounded-xl bg-[#0B0B0B] border border-[#D4AF37]/30 px-3 sm:px-4 py-2 sm:py-3 text-sm text-white"
+                />
+                {trimmedEmail.length > 0 && !emailSyntaxValid && (
+                  <p className="mt-1 text-[11px] text-amber-300">{t('checkout.errEmailInvalid')}</p>
+                )}
+              </div>
+
               {/* Coupon & Optional Loyalty Program */}
               <div className="rounded-xl bg-[#0B0B0B] border border-[#D4AF37]/25 p-3 sm:p-4 space-y-2.5 sm:space-y-3">
                 <div className="flex flex-col sm:flex-row gap-2">
@@ -571,16 +605,19 @@ export function CheckoutPage() {
               <div className="mt-2.5 sm:mt-3 space-y-2 sm:space-y-3">
                 <button
                   type="button"
-                  onClick={() => setPaymentMethod('pay_at_store')}
+                  onClick={() => {
+                    setPaymentMethod('pay_at_store');
+                    setSubmitError(null);
+                  }}
                   className={`w-full text-left rounded-xl p-3 sm:p-4 flex items-start gap-2.5 sm:gap-3 border transition ${
-                    paymentMethod === 'pay_at_store' || !cashfreeEnabled
+                    paymentMethod === 'pay_at_store' || !isPayuOnlineEnabled
                       ? 'bg-[#0B0B0B] border-[#D4AF37]'
                       : 'bg-[#0B0B0B]/60 border-white/15 hover:border-[#D4AF37]/40'
                   }`}
                 >
                   <CheckCircle2
                     className={`h-5 w-5 shrink-0 mt-0.5 ${
-                      paymentMethod === 'pay_at_store' || !cashfreeEnabled ? 'text-[#F5D76E]' : 'text-[#777]'
+                      paymentMethod === 'pay_at_store' || !isPayuOnlineEnabled ? 'text-[#F5D76E]' : 'text-[#777]'
                     }`}
                   />
                   <div>
@@ -590,25 +627,28 @@ export function CheckoutPage() {
                   </div>
                 </button>
 
-                {cashfreeEnabled && (
+                {isPayuOnlineEnabled && (
                   <button
                     type="button"
-                    onClick={() => setPaymentMethod('cashfree_upi')}
+                    onClick={() => {
+                      setPaymentMethod('payu_online');
+                      setSubmitError(null);
+                    }}
                     className={`w-full text-left rounded-xl p-3 sm:p-4 flex items-start gap-2.5 sm:gap-3 border transition ${
-                      paymentMethod === 'cashfree_upi'
+                      paymentMethod === 'payu_online'
                         ? 'bg-[#0B0B0B] border-[#D4AF37]'
                         : 'bg-[#0B0B0B]/60 border-white/15 hover:border-[#D4AF37]/40'
                     }`}
                   >
                     <CreditCard
                       className={`h-5 w-5 shrink-0 mt-0.5 ${
-                        paymentMethod === 'cashfree_upi' ? 'text-[#F5D76E]' : 'text-[#BDBDBD]'
+                        paymentMethod === 'payu_online' ? 'text-[#F5D76E]' : 'text-[#BDBDBD]'
                       }`}
                     />
                     <div>
-                      <p className="text-sm font-bold text-[#F5D76E]">{t('checkout.payViaCashfree')}</p>
-                      <p className="mt-0.5 text-xs sm:text-sm text-white">{t('checkout.payViaCashfreeDesc')}</p>
-                      <p className="mt-1 text-xs text-[#BDBDBD]">{t('checkout.payViaCashfreeMethods')}</p>
+                      <p className="text-sm font-bold text-[#F5D76E]">{t('checkout.payViaPayu')}</p>
+                      <p className="mt-0.5 text-xs sm:text-sm text-white">{t('checkout.payViaPayuDesc')}</p>
+                      <p className="mt-1 text-xs text-[#BDBDBD]">{t('checkout.payViaPayuMethods')}</p>
                     </div>
                   </button>
                 )}
@@ -671,7 +711,7 @@ export function CheckoutPage() {
 
             <div className="flex items-baseline justify-between gap-2">
               <span className="text-sm sm:text-base font-semibold text-white">
-                {paymentMethod === 'cashfree_upi' && cashfreeEnabled
+                {paymentMethod === 'payu_online' && isPayuOnlineEnabled
                   ? t('checkout.payableOnline')
                   : t('checkout.payableAtStore')}
               </span>
@@ -707,7 +747,7 @@ export function CheckoutPage() {
               <ShieldCheck className="h-4 w-4" />
               {submitting
                 ? t('checkout.confirming')
-                : paymentMethod === 'cashfree_upi' && cashfreeEnabled
+                : paymentMethod === 'payu_online' && isPayuOnlineEnabled
                   ? t('checkout.payOnline')
                   : t('checkout.confirmOrder')}
             </button>

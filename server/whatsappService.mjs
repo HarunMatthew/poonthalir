@@ -21,6 +21,7 @@ const PAYMENT_LABELS = {
     paid_at_store: 'Paid at Store',
     paid_upi: 'Paid via UPI',
     paid_cashfree: 'Paid via Cashfree',
+    paid_payu: 'Paid via PayU',
     refunded: 'Refunded',
   },
   ta: {
@@ -28,6 +29,7 @@ const PAYMENT_LABELS = {
     paid_at_store: 'கடையில் செலுத்தப்பட்டது',
     paid_upi: 'UPI மூலம் செலுத்தப்பட்டது',
     paid_cashfree: 'Cashfree மூலம் செலுத்தப்பட்டது',
+    paid_payu: 'PayU மூலம் செலுத்தப்பட்டது',
     refunded: 'திருப்பி அளிக்கப்பட்டது',
   },
   hi: {
@@ -35,6 +37,7 @@ const PAYMENT_LABELS = {
     paid_at_store: 'स्टोर पर भुगतान किया गया',
     paid_upi: 'UPI द्वारा भुगतान किया गया',
     paid_cashfree: 'Cashfree द्वारा भुगतान किया गया',
+    paid_payu: 'PayU द्वारा भुगतान किया गया',
     refunded: 'धनवापसी हो गई',
   },
 };

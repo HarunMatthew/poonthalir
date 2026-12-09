@@ -37,12 +37,12 @@ services:
         sync: false
       - key: WHATSAPP_API_VERSION
         value: v21.0
-      - key: CASHFREE_ENV
+      - key: PAYU_ENV
         sync: false
-      - key: CASHFREE_CLIENT_ID
+      - key: PAYU_MERCHANT_KEY
         sync: false
-      - key: CASHFREE_CLIENT_SECRET
+      - key: PAYU_MERCHANT_SALT
         sync: false
-      - key: CASHFREE_API_VERSION
-        value: 2025-01-01
+      - key: PAYU_CALLBACK_BASE_URL
+        sync: false
 

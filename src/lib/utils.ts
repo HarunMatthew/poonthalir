@@ -562,5 +562,6 @@ export const PAYMENT_STATUS_LABELS: Record<PaymentStatus, string> = {
   paid_at_store: 'Paid at Store',
   paid_upi: 'Paid via UPI',
   paid_cashfree: 'Paid via Cashfree',
+  paid_payu: 'Paid via PayU',
   refunded: 'Refunded',
 };

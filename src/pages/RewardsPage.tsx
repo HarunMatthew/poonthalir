@@ -352,21 +352,43 @@ export function RewardsPage() {
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#BDBDBD]">
                       <span>
                         {t(`tracking.paymentStatuses.${order.payment_status}`)}
-                        {order.latest_cashfree_payment_group ? ` (${order.latest_cashfree_payment_group.toUpperCase()})` : ''}
+                        {order.latest_payu_mode
+                          ? ` (${order.latest_payu_mode.toUpperCase()})`
+                          : order.latest_cashfree_payment_group
+                            ? ` (${order.latest_cashfree_payment_group.toUpperCase()})`
+                            : ''}
                       </span>
+                      {(order.latest_payu_mihpayid || order.latest_payu_txnid) && (
+                        <span className="font-mono text-[#E5E5E5]">
+                          {t('payu.paymentIdLabel', 'PayU ID')}: {order.latest_payu_mihpayid || order.latest_payu_txnid}
+                        </span>
+                      )}
                       {order.latest_cashfree_payment_id && (
                         <span className="font-mono text-[#E5E5E5]">
                           {t('cashfree.paymentIdLabel', 'Txn ID')}: {order.latest_cashfree_payment_id}
                         </span>
                       )}
-                      {order.payment_method === 'cashfree_upi' && order.payment_status === 'pending_payment' && (
-                        <Link
-                          to={`/pay/cashfree/return?order_number=${encodeURIComponent(order.order_number)}`}
-                          className="font-bold text-[#F5D76E] hover:underline"
-                        >
-                          {t('cashfree.retryBtn')} →
-                        </Link>
-                      )}
+                      {order.payment_method === 'payu_online' &&
+                        order.payment_status === 'pending_payment' &&
+                        order.order_status !== 'cancelled' &&
+                        !order.stock_released && (
+                          <Link
+                            to={`/pay/payu/return?order_number=${encodeURIComponent(order.order_number)}`}
+                            className="font-bold text-[#F5D76E] hover:underline"
+                          >
+                            {t('payu.retryBtn')} →
+                          </Link>
+                        )}
+                      {order.payment_method === 'cashfree_upi' &&
+                        order.payment_status === 'pending_payment' &&
+                        order.order_status !== 'cancelled' && (
+                          <Link
+                            to={`/pay/cashfree/return?order_number=${encodeURIComponent(order.order_number)}`}
+                            className="font-bold text-[#BDBDBD] hover:text-[#F5D76E] hover:underline"
+                          >
+                            {t('cashfree.viewStatusLink')} →
+                          </Link>
+                        )}
                     </div>
                     <div className="flex flex-wrap gap-2 pt-1">
                       <button

@@ -132,7 +132,12 @@ export function OrderConfirmationPage() {
               {(() => {
                 const effectiveStatus = locState?.verifiedPaymentStatus || snapshot?.payment_status;
                 const displayTotal = locState?.verifiedTotal || snapshot?.total_amount;
-                if (effectiveStatus === 'paid_cashfree' || effectiveStatus === 'paid_upi' || effectiveStatus === 'paid_at_store') {
+                if (
+                  effectiveStatus === 'paid_payu' ||
+                  effectiveStatus === 'paid_cashfree' ||
+                  effectiveStatus === 'paid_upi' ||
+                  effectiveStatus === 'paid_at_store'
+                ) {
                   return (
                     <>
                       <p className="flex items-center gap-2 text-sm font-semibold text-emerald-300">
@@ -147,12 +152,18 @@ export function OrderConfirmationPage() {
                       )}
                       {locState?.verifiedPaymentRef && (
                         <p className="text-xs text-[#BDBDBD] font-mono">
-                          {t('cashfree.paymentIdLabel', 'Transaction ID')}: {locState.verifiedPaymentRef}
+                          {effectiveStatus === 'paid_payu'
+                            ? t('payu.paymentIdLabel', 'PayU Payment ID')
+                            : t('cashfree.paymentIdLabel', 'Transaction ID')}
+                          : {locState.verifiedPaymentRef}
                         </p>
                       )}
                       {locState?.verifiedBankRef && (
                         <p className="text-xs text-[#BDBDBD] font-mono">
-                          {t('cashfree.bankRefLabel', 'Bank Ref')}: {locState.verifiedBankRef}
+                          {effectiveStatus === 'paid_payu'
+                            ? t('payu.bankRefLabel', 'Bank Reference')
+                            : t('cashfree.bankRefLabel', 'Bank Ref')}
+                          : {locState.verifiedBankRef}
                         </p>
                       )}
                       <p className="text-xs text-[#BDBDBD]">{t('confirmation.paymentVerifiedDesc')}</p>

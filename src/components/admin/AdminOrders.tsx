@@ -20,6 +20,7 @@ import type {
   NotificationEvent,
   OrderStatus,
   PaymentStatus,
+  PayuPaymentRecord,
   PickupSlot,
   StoreSettings,
   UpiPaymentAttempt,
@@ -44,6 +45,7 @@ interface AdminOrdersProps {
   whatsappConfigured?: boolean;
   upiAttempts?: UpiPaymentAttempt[];
   cashfreePayments?: CashfreePaymentRecord[];
+  payuPayments?: PayuPaymentRecord[];
   onRefresh: () => Promise<void>;
 }
 
@@ -56,7 +58,7 @@ const STATUS_BADGE: Record<OrderStatus, string> = {
   cancelled: 'bg-red-500/15 border-red-400/40 text-red-300',
 };
 
-export function AdminOrders({ orders, pickupSlots, settings, whatsappConfigured, upiAttempts = [], cashfreePayments = [], onRefresh }: AdminOrdersProps) {
+export function AdminOrders({ orders, pickupSlots, settings, whatsappConfigured, upiAttempts = [], cashfreePayments = [], payuPayments = [], onRefresh }: AdminOrdersProps) {
   const { showToast } = useToast();
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | OrderStatus>('all');
@@ -91,6 +93,11 @@ export function AdminOrders({ orders, pickupSlots, settings, whatsappConfigured,
     if (!selectedOrder) return [];
     return cashfreePayments.filter((p) => p.order_id === selectedOrder.id);
   }, [selectedOrder, cashfreePayments]);
+
+  const selectedOrderPayuPayments = useMemo(() => {
+    if (!selectedOrder) return [];
+    return payuPayments.filter((p) => p.order_id === selectedOrder.id);
+  }, [selectedOrder, payuPayments]);
 
   const filteredOrders = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -523,14 +530,19 @@ export function AdminOrders({ orders, pickupSlots, settings, whatsappConfigured,
               </div>
             </div>
 
-            {/* Admin Notes, Cancel Reason & Refund Records */}
+            {/* Admin Notes, Cancel Reason & Refund Request Record (Manual Note Only — Does Not Auto-Refund Gateway) */}
             <div className="rounded-xl bg-[#0B0B0B] border border-white/10 p-4 space-y-3 text-xs">
-              <p className="font-bold uppercase tracking-wider text-[#D4AF37]">Admin Notes, Cancellation Reason &amp; Refund Record</p>
+              <div>
+                <p className="font-bold uppercase tracking-wider text-[#D4AF37]">Admin Notes, Cancellation Reason &amp; Refund Request Log</p>
+                <p className="mt-0.5 text-[11px] text-[#BDBDBD]">
+                  Records internal refund request notes only. Gateway refunds for online PayU/Cashfree orders are processed separately in the merchant portal.
+                </p>
+              </div>
               <textarea rows={2} value={adminNotes} onChange={(e) => setAdminNotes(e.target.value)} placeholder="Internal staff packing / billing notes..." className="w-full rounded-xl bg-[#151515] border border-white/15 px-3 py-2 text-white" />
               <div className="grid sm:grid-cols-3 gap-2">
                 <input type="text" value={cancelReason} onChange={(e) => setCancelReason(e.target.value)} placeholder="Cancellation reason" className="rounded-xl bg-[#151515] border border-white/15 px-3 py-2 text-white" />
-                <input type="number" min="0" step="0.01" value={refundAmount} onChange={(e) => setRefundAmount(e.target.value)} placeholder="Refund ₹" className="rounded-xl bg-[#151515] border border-white/15 px-3 py-2 text-white" />
-                <input type="text" value={refundNotes} onChange={(e) => setRefundNotes(e.target.value)} placeholder="Refund reference / note" className="rounded-xl bg-[#151515] border border-white/15 px-3 py-2 text-white" />
+                <input type="number" min="0" step="0.01" value={refundAmount} onChange={(e) => setRefundAmount(e.target.value)} placeholder="Requested refund ₹" className="rounded-xl bg-[#151515] border border-white/15 px-3 py-2 text-white" />
+                <input type="text" value={refundNotes} onChange={(e) => setRefundNotes(e.target.value)} placeholder="Refund request reference / note" className="rounded-xl bg-[#151515] border border-white/15 px-3 py-2 text-white" />
               </div>
               <button
                 type="button"
@@ -597,11 +609,47 @@ export function AdminOrders({ orders, pickupSlots, settings, whatsappConfigured,
               ))}
             </div>
 
+            {selectedOrderPayuPayments.length > 0 && (
+              <div className="rounded-xl bg-[#0B0B0B] border border-[#D4AF37]/35 p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#F5D76E]">
+                    <CreditCard className="h-4 w-4 text-[#D4AF37]" /> PayU Payment Details (Read-Only)
+                  </p>
+                  <span className="text-[11px] text-[#BDBDBD]">
+                    {PAYMENT_STATUS_LABELS[selectedOrder.payment_status]}
+                  </span>
+                </div>
+                <div className="space-y-2 max-h-60 overflow-y-auto">
+                  {selectedOrderPayuPayments.map((pu) => (
+                    <div key={pu.id} className="rounded-lg bg-[#151515] border border-white/10 p-3 text-xs space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-mono font-semibold text-[#F5D76E]">{pu.txnid}</span>
+                        <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold text-white">
+                          {pu.status}
+                        </span>
+                      </div>
+                      <div className="grid sm:grid-cols-2 gap-x-4 gap-y-1 text-[11px] text-[#BDBDBD]">
+                        <span>Order Number: <strong className="text-white">{pu.order_number}</strong></span>
+                        <span>Amount: <strong className="text-white">{formatCurrency(pu.amount)} {pu.currency}</strong></span>
+                        <span>PayU txnid: <span className="font-mono text-white">{pu.txnid}</span></span>
+                        <span>PayU mihpayid: <span className="font-mono text-white">{pu.mihpayid || '—'}</span></span>
+                        <span>Bank Reference: <span className="font-mono text-white">{pu.bank_ref_num || '—'}</span></span>
+                        <span>Payment Mode: <span className="text-white uppercase">{pu.payment_mode || '—'}</span></span>
+                        <span>Verified Via: <span className="text-white uppercase">{pu.verified_via || '—'}</span></span>
+                        <span>Payment Date: <span className="text-white">{pu.paid_at ? new Date(pu.paid_at).toLocaleString() : '—'}</span></span>
+                        {pu.payment_message && <span className="sm:col-span-2">Message: <span className="text-white">{pu.payment_message}</span></span>}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {selectedOrderCashfreePayments.length > 0 && (
               <div className="rounded-xl bg-[#0B0B0B] border border-[#D4AF37]/35 p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <p className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#F5D76E]">
-                    <CreditCard className="h-4 w-4 text-[#D4AF37]" /> Cashfree Payment Details (Read-Only)
+                    <CreditCard className="h-4 w-4 text-[#D4AF37]" /> Historical Cashfree Payment Details (Read-Only)
                   </p>
                   <span className="text-[11px] text-[#BDBDBD]">
                     {PAYMENT_STATUS_LABELS[selectedOrder.payment_status]}
@@ -687,7 +735,9 @@ export function AdminOrders({ orders, pickupSlots, settings, whatsappConfigured,
                   value={selectedOrder.payment_status}
                   disabled={
                     updatingId === selectedOrder.id ||
+                    selectedOrder.payment_method === 'payu_online' ||
                     selectedOrder.payment_method === 'cashfree_upi' ||
+                    selectedOrder.payment_status === 'paid_payu' ||
                     selectedOrder.payment_status === 'paid_cashfree' ||
                     selectedOrder.payment_status === 'paid_upi'
                   }
@@ -698,7 +748,7 @@ export function AdminOrders({ orders, pickupSlots, settings, whatsappConfigured,
                     <option
                       key={k}
                       value={k}
-                      disabled={k === 'paid_cashfree' || k === 'paid_upi'}
+                      disabled={k === 'paid_payu' || k === 'paid_cashfree' || k === 'paid_upi'}
                     >
                       {label}
                     </option>
@@ -708,8 +758,10 @@ export function AdminOrders({ orders, pickupSlots, settings, whatsappConfigured,
             </div>
 
             <div className="flex flex-wrap justify-between gap-3 pt-3 border-t border-white/10">
-              {selectedOrder.payment_method !== 'cashfree_upi' &&
+              {selectedOrder.payment_method !== 'payu_online' &&
+                selectedOrder.payment_method !== 'cashfree_upi' &&
                 selectedOrder.payment_status !== 'paid_at_store' &&
+                selectedOrder.payment_status !== 'paid_payu' &&
                 selectedOrder.payment_status !== 'paid_cashfree' &&
                 selectedOrder.payment_status !== 'paid_upi' && (
                   <button type="button" onClick={() => void handleOrderUpdate(selectedOrder, { payment_status: 'paid_at_store' })} className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-[#0B0B0B]">

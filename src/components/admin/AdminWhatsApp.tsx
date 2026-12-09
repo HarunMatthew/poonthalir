@@ -40,8 +40,8 @@ interface AdminWhatsAppProps {
 
 const SETTING_EVENTS: { key: keyof WhatsAppNotificationSettings; label: string }[] = [
   { key: 'order_created_enabled', label: 'Order Placed' },
-  { key: 'payment_confirmation_enabled', label: 'Cashfree Payment Success' },
-  { key: 'payment_failed_enabled', label: 'Cashfree Payment Failed' },
+  { key: 'payment_confirmation_enabled', label: 'Online Payment Success' },
+  { key: 'payment_failed_enabled', label: 'Online Payment Failed' },
   { key: 'order_processing_enabled', label: 'Order Accepted / Preparing' },
   { key: 'ready_for_pickup_enabled', label: 'Ready for Pickup' },
   { key: 'out_for_delivery_enabled', label: 'Out for Delivery' },
@@ -52,8 +52,8 @@ const SETTING_EVENTS: { key: keyof WhatsAppNotificationSettings; label: string }
 
 const TEMPLATE_EVENTS: { event: string; label: string }[] = [
   { event: 'order_created', label: 'Order Placed' },
-  { event: 'payment_confirmation', label: 'Cashfree Payment Success' },
-  { event: 'payment_failed', label: 'Cashfree Payment Failed' },
+  { event: 'payment_confirmation', label: 'Online Payment Success' },
+  { event: 'payment_failed', label: 'Online Payment Failed' },
   { event: 'accepted', label: 'Order Accepted' },
   { event: 'preparing', label: 'Order Preparing' },
   { event: 'ready_for_pickup', label: 'Ready for Pickup' },

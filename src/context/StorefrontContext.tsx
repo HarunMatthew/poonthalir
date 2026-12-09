@@ -25,8 +25,9 @@ interface StorefrontContextValue {
   products: Product[];
   promotions: Promotion[];
   holidays: StoreHoliday[];
-  cashfreeEnabled: boolean;
-  cashfreeMode: 'sandbox' | 'production';
+  onlinePaymentEnabled: boolean;
+  payuEnabled: boolean;
+  payuMode: 'test' | 'production';
   reload: () => Promise<void>;
 }
 
@@ -51,8 +52,8 @@ export function StorefrontProvider({ children }: { children: React.ReactNode }) 
   const [products, setProducts] = useState<Product[]>(() => cachedInit?.products || []);
   const [promotions, setPromotions] = useState<Promotion[]>(() => cachedInit?.promotions || []);
   const [holidays, setHolidays] = useState<StoreHoliday[]>(() => cachedInit?.holidays || []);
-  const [cashfreeEnabled, setCashfreeEnabled] = useState(false);
-  const [cashfreeMode, setCashfreeMode] = useState<'sandbox' | 'production'>('sandbox');
+  const [payuEnabled, setPayuEnabled] = useState(false);
+  const [payuMode, setPayuMode] = useState<'test' | 'production'>('test');
   const hasCachedOrLoadedRef = useRef<boolean>(Boolean(cachedInit));
 
   const reload = useCallback(async () => {
@@ -71,8 +72,8 @@ export function StorefrontProvider({ children }: { children: React.ReactNode }) 
       setPromotions(payload.promotions || []);
       setHolidays(payload.holidays);
       const isSupabase = payload.mode === 'supabase';
-      setCashfreeEnabled(!isSupabase && Boolean(payload.cashfree_enabled));
-      setCashfreeMode(payload.cashfree_mode === 'production' ? 'production' : 'sandbox');
+      setPayuEnabled(!isSupabase && Boolean(payload.payu_enabled ?? payload.online_payment_enabled));
+      setPayuMode(payload.payu_mode === 'production' ? 'production' : 'test');
       setMode(payload.mode);
       setHasServerResponded(true);
       setIsUsingCache(false);
@@ -116,8 +117,9 @@ export function StorefrontProvider({ children }: { children: React.ReactNode }) 
         products,
         promotions,
         holidays,
-        cashfreeEnabled,
-        cashfreeMode,
+        onlinePaymentEnabled: payuEnabled,
+        payuEnabled,
+        payuMode,
         reload,
       }}
     >

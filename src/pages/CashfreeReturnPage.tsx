@@ -5,27 +5,23 @@ import {
   AlertCircle,
   CheckCircle2,
   Clock,
-  CreditCard,
+  History,
   RefreshCw,
 } from 'lucide-react';
 import { CustomerLayout } from '../components/CustomerLayout';
-import { createCashfreeOrder, trackGuestOrder, verifyCashfreeOrder } from '../lib/dataService';
-import { loadCashfreeSdk } from '../lib/cashfreeSdk';
+import { trackGuestOrder, verifyCashfreeOrder } from '../lib/dataService';
 import { cleanMobileDigits, formatCurrency, isValidIndianMobile } from '../lib/utils';
 import { useToast } from '../context/ToastContext';
-import { useStorefront } from '../context/StorefrontContext';
 import type { CashfreePaymentRecord } from '../types';
 
 export function CashfreeReturnPage() {
   const { t } = useTranslation();
   const [searchParams] = useSearchParams();
   const { showToast } = useToast();
-  const { cashfreeMode } = useStorefront();
 
   const orderNumber = (searchParams.get('order_number') || '').trim().toUpperCase();
 
   const [loading, setLoading] = useState(true);
-  const [retrying, setRetrying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [needsAuth, setNeedsAuth] = useState(false);
   const [guestMobile, setGuestMobile] = useState('');
@@ -66,7 +62,7 @@ export function CashfreeReturnPage() {
     e.preventDefault();
     const digits = cleanMobileDigits(guestMobile);
     if (!isValidIndianMobile(digits)) {
-      showToast(t('checkout.invalidMobile'), 'error');
+      showToast(t('checkout.errMobile'), 'error');
       return;
     }
     setVerifyingGuest(true);
@@ -84,37 +80,13 @@ export function CashfreeReturnPage() {
     void checkStatus();
   }, [checkStatus]);
 
-  const handleRetryCashfree = async () => {
-    if (!orderNumber) return;
-    setRetrying(true);
-    setError(null);
-    try {
-      const res = await createCashfreeOrder(orderNumber, { retry: true });
-      const cashfree = await loadCashfreeSdk(res.cashfree_mode || cashfreeMode);
-      const checkoutResult = await cashfree.checkout({
-        paymentSessionId: res.payment_session_id,
-        redirectTarget: '_self',
-      });
-      if (checkoutResult?.error) {
-        showToast(checkoutResult.error.message || t('cashfree.checkoutCancelled'), 'info');
-        await checkStatus();
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : t('cashfree.retryError');
-      setError(msg);
-      showToast(msg, 'error');
-    } finally {
-      setRetrying(false);
-    }
-  };
-
   return (
     <CustomerLayout>
       <div className="mx-auto max-w-md px-4 py-8 sm:py-12">
         <div className="luxury-card rounded-2xl p-6 border border-[#D4AF37]/30 space-y-5 text-center">
           <div className="inline-flex items-center gap-1.5 rounded-full bg-[#D4AF37]/15 border border-[#D4AF37]/40 px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-[#F5D76E]">
-            <CreditCard className="h-3.5 w-3.5" />
-            {cashfreeMode === 'production' ? t('cashfree.liveBadge') : t('cashfree.sandboxBadge')}
+            <History className="h-3.5 w-3.5" />
+            {t('cashfree.historicalBadge')}
           </div>
 
           {loading ? (
@@ -160,7 +132,7 @@ export function CashfreeReturnPage() {
                   verifiedTotal: orderTotal,
                   verifiedPaymentRef: payment?.cf_payment_id || null,
                   verifiedBankRef: payment?.bank_reference || null,
-                  verifiedPaymentMethod: payment?.payment_group || 'Cashfree',
+                  verifiedPaymentMethod: payment?.payment_group || 'Cashfree (Historical)',
                 }}
                 className="block w-full rounded-xl bg-[#D4AF37] px-5 py-3 text-xs font-bold uppercase tracking-wider text-[#0B0B0B]"
               >
@@ -181,7 +153,7 @@ export function CashfreeReturnPage() {
                   {payment?.status === 'FAILED' ? t('cashfree.failedTitle') : t('cashfree.pendingTitle')}
                 </h1>
                 <p className="mt-1 text-xs text-[#BDBDBD]">
-                  {error || payment?.payment_message || t('cashfree.pendingDesc')}
+                  {error || payment?.payment_message || t('cashfree.retiredNotice')}
                 </p>
               </div>
 
@@ -238,18 +210,12 @@ export function CashfreeReturnPage() {
                   {t('cashfree.checkStatusBtn')}
                 </button>
 
-                {orderNumber && (
-                  <button
-                    type="button"
-                    disabled={retrying}
-                    onClick={() => void handleRetryCashfree()}
-                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#D4AF37] px-4 py-3 text-xs font-bold uppercase tracking-wider text-[#0B0B0B] disabled:opacity-60"
-                  >
-                    <CreditCard className="h-4 w-4" />
-                    {retrying ? t('cashfree.launching') : t('cashfree.retryBtn')}
-                  </button>
-                )}
-
+                <Link
+                  to={orderNumber ? `/track-order?order=${encodeURIComponent(orderNumber)}` : '/track-order'}
+                  className="block w-full rounded-xl bg-[#D4AF37] px-4 py-3 text-xs font-bold uppercase tracking-wider text-[#0B0B0B]"
+                >
+                  {t('confirmation.trackOrderBtn')}
+                </Link>
               </div>
             </div>
           )}

@@ -303,10 +303,14 @@ export async function initSchema(db) {
       admin_notes TEXT,
       idempotency_key TEXT UNIQUE,
       payment_method TEXT NOT NULL DEFAULT 'pay_at_store',
-      payment_status TEXT NOT NULL DEFAULT 'pending_payment' CHECK (payment_status IN ('pending_payment', 'paid_at_store', 'paid_upi', 'paid_cashfree', 'refunded')),
+      payment_status TEXT NOT NULL DEFAULT 'pending_payment' CHECK (payment_status IN ('pending_payment', 'paid_at_store', 'paid_upi', 'paid_cashfree', 'paid_payu', 'refunded')),
       order_status TEXT NOT NULL DEFAULT 'new_order' CHECK (
         order_status IN ('new_order', 'accepted', 'preparing', 'ready_for_pickup', 'collected', 'cancelled')
       ),
+      customer_email TEXT,
+      payment_gateway TEXT,
+      payment_expires_at TEXT,
+      stock_released INTEGER NOT NULL DEFAULT 0,
       preferred_language TEXT NOT NULL DEFAULT 'en' CHECK (preferred_language IN ('en', 'ta', 'hi')),
       whatsapp_consent INTEGER NOT NULL DEFAULT 1,
       future_meta TEXT NOT NULL DEFAULT '{}',
@@ -679,16 +683,58 @@ export async function initSchema(db) {
        WHERE n.nspname = 'public' AND t.relname = 'customer_orders'
          AND c.contype = 'c' AND pg_get_constraintdef(c.oid) LIKE '%payment_status%'`
     );
-    if (chk && (!chk.def.includes('paid_upi') || !chk.def.includes('paid_cashfree'))) {
+    if (chk && (!chk.def.includes('paid_upi') || !chk.def.includes('paid_cashfree') || !chk.def.includes('paid_payu'))) {
       const safeName = String(chk.conname).replace(/"/g, '');
       await db.exec(`ALTER TABLE customer_orders DROP CONSTRAINT "${safeName}"`);
       await db.exec(
-        `ALTER TABLE customer_orders ADD CONSTRAINT customer_orders_payment_status_check CHECK (payment_status IN ('pending_payment', 'paid_at_store', 'paid_upi', 'paid_cashfree', 'refunded'))`
+        `ALTER TABLE customer_orders ADD CONSTRAINT customer_orders_payment_status_check CHECK (payment_status IN ('pending_payment', 'paid_at_store', 'paid_upi', 'paid_cashfree', 'paid_payu', 'refunded'))`
       );
     }
   } else {
     const coMaster = await db.get("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'customer_orders'");
-    if (coMaster?.sql && (!coMaster.sql.includes("'paid_upi'") || !coMaster.sql.includes("'paid_cashfree'"))) {
+    if (
+      coMaster?.sql &&
+      (!coMaster.sql.includes("'paid_upi'") || !coMaster.sql.includes("'paid_cashfree'") || !coMaster.sql.includes("'paid_payu'"))
+    ) {
+      const existingCols = (await db.all('PRAGMA table_info(customer_orders)')).map((c) => c.name);
+      const targetCols = [
+        'id',
+        'order_number',
+        'customer_name',
+        'customer_mobile',
+        'order_notes',
+        'pickup_date',
+        'pickup_slot_id',
+        'pickup_slot_label',
+        'subtotal',
+        'total_amount',
+        'promo_code',
+        'promotion_id',
+        'promo_discount',
+        'loyalty_points_used',
+        'loyalty_discount',
+        'loyalty_points_earned',
+        'cancel_reason',
+        'cancellation_requested',
+        'cancel_request_reason',
+        'refund_amount',
+        'refund_notes',
+        'admin_notes',
+        'idempotency_key',
+        'payment_method',
+        'payment_status',
+        'order_status',
+        'customer_email',
+        'payment_gateway',
+        'payment_expires_at',
+        'stock_released',
+        'preferred_language',
+        'whatsapp_consent',
+        'future_meta',
+        'created_at',
+        'updated_at',
+      ];
+      const copyCols = targetCols.filter((c) => existingCols.includes(c)).join(', ');
       const existingIndexes = await db.all(
         "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'customer_orders' AND sql IS NOT NULL"
       );
@@ -726,17 +772,21 @@ export async function initSchema(db) {
               admin_notes TEXT,
               idempotency_key TEXT UNIQUE,
               payment_method TEXT NOT NULL DEFAULT 'pay_at_store',
-              payment_status TEXT NOT NULL DEFAULT 'pending_payment' CHECK (payment_status IN ('pending_payment', 'paid_at_store', 'paid_upi', 'paid_cashfree', 'refunded')),
+              payment_status TEXT NOT NULL DEFAULT 'pending_payment' CHECK (payment_status IN ('pending_payment', 'paid_at_store', 'paid_upi', 'paid_cashfree', 'paid_payu', 'refunded')),
               order_status TEXT NOT NULL DEFAULT 'new_order' CHECK (
                 order_status IN ('new_order', 'accepted', 'preparing', 'ready_for_pickup', 'collected', 'cancelled')
               ),
+              customer_email TEXT,
+              payment_gateway TEXT,
+              payment_expires_at TEXT,
+              stock_released INTEGER NOT NULL DEFAULT 0,
               preferred_language TEXT NOT NULL DEFAULT 'en' CHECK (preferred_language IN ('en', 'ta', 'hi')),
               whatsapp_consent INTEGER NOT NULL DEFAULT 1,
               future_meta TEXT NOT NULL DEFAULT '{}',
               created_at TEXT NOT NULL DEFAULT (datetime('now')),
               updated_at TEXT NOT NULL DEFAULT (datetime('now'))
             );
-            INSERT INTO customer_orders_new SELECT * FROM customer_orders;
+            INSERT INTO customer_orders_new (${copyCols}) SELECT ${copyCols} FROM customer_orders;
             DROP TABLE customer_orders;
             ALTER TABLE customer_orders_new RENAME TO customer_orders;
           `);
@@ -1045,7 +1095,7 @@ export async function initSchema(db) {
       'payment_failed',
       'en',
       'poonthalir_payment_failed_en',
-      'Hello {{customer_name}},\n\nPayment for POONTHALIR order {{order_number}} (₹{{amount}}) could not be completed.\nPlease retry your Cashfree payment from Order Tracking.',
+      'Hello {{customer_name}},\n\nPayment for POONTHALIR order {{order_number}} (₹{{amount}}) could not be completed.\nPlease retry your online payment from Order Tracking.',
       ['customer_name', 'order_number', 'amount'],
     ],
     [
@@ -1211,6 +1261,61 @@ export async function initSchema(db) {
   await addColIfMissing(db, 'store_settings', 'legal_name', 'TEXT');
   await addColIfMissing(db, 'store_settings', 'gstin', 'TEXT');
 
+  // Migration 009: PayU Hosted Checkout & Inventory Expiry Safeguards
+  await addColIfMissing(db, 'customer_orders', 'customer_email', 'TEXT');
+  await addColIfMissing(db, 'customer_orders', 'payment_gateway', 'TEXT');
+  await addColIfMissing(db, 'customer_orders', 'payment_expires_at', 'TEXT');
+  await addColIfMissing(db, 'customer_orders', 'stock_released', 'INTEGER NOT NULL DEFAULT 0');
+
+  await db.exec(`
+    CREATE TABLE IF NOT EXISTS payu_payments (
+      id TEXT PRIMARY KEY,
+      order_id TEXT NOT NULL REFERENCES customer_orders(id) ON DELETE CASCADE,
+      order_number TEXT NOT NULL,
+      gateway TEXT NOT NULL DEFAULT 'payu',
+      txnid TEXT NOT NULL UNIQUE CHECK (length(txnid) <= 25),
+      mihpayid TEXT,
+      amount REAL NOT NULL CHECK (amount > 0),
+      net_amount_debit REAL,
+      additional_charges REAL,
+      currency TEXT NOT NULL DEFAULT 'INR',
+      status TEXT NOT NULL DEFAULT 'CREATED' CHECK (
+        status IN ('CREATED', 'PENDING', 'PAID', 'FAILED', 'CANCELLED', 'EXPIRED')
+      ),
+      unmapped_status TEXT,
+      payment_mode TEXT,
+      bank_code TEXT,
+      bank_ref_num TEXT,
+      error_code TEXT,
+      payment_message TEXT,
+      verified_via TEXT CHECK (verified_via IN ('callback', 'api', 'webhook', 'both')),
+      refund_request_id TEXT,
+      refund_token TEXT,
+      refund_status TEXT,
+      raw_init_payload TEXT,
+      raw_response_payload TEXT,
+      expires_at TEXT,
+      paid_at TEXT,
+      created_at TEXT NOT NULL DEFAULT ${NOW_DEFAULT},
+      updated_at TEXT NOT NULL DEFAULT ${NOW_DEFAULT}
+    );
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_payu_one_paid_per_order
+      ON payu_payments(order_id) WHERE status = 'PAID';
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_payu_unique_mihpayid
+      ON payu_payments(mihpayid) WHERE status = 'PAID' AND mihpayid IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_payu_order ON payu_payments(order_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS payu_webhook_events (
+      event_key TEXT PRIMARY KEY,
+      event_type TEXT,
+      txnid TEXT,
+      mihpayid TEXT,
+      status TEXT,
+      processed_at TEXT NOT NULL DEFAULT ${NOW_DEFAULT}
+    );
+  `);
+
   await db.run('INSERT INTO schema_migrations (id) VALUES (?) ON CONFLICT DO NOTHING', '001_initial_schema');
   await db.run('INSERT INTO schema_migrations (id) VALUES (?) ON CONFLICT DO NOTHING', '002_better_auth_tables');
   await db.run('INSERT INTO schema_migrations (id) VALUES (?) ON CONFLICT DO NOTHING', '003_upi_qr_payments');
@@ -1219,6 +1324,7 @@ export async function initSchema(db) {
   await db.run('INSERT INTO schema_migrations (id) VALUES (?) ON CONFLICT DO NOTHING', '006_whatsapp_business_system');
   await db.run('INSERT INTO schema_migrations (id) VALUES (?) ON CONFLICT DO NOTHING', '007_smart_pricing_offers');
   await db.run('INSERT INTO schema_migrations (id) VALUES (?) ON CONFLICT DO NOTHING', '008_business_identity_settings');
+  await db.run('INSERT INTO schema_migrations (id) VALUES (?) ON CONFLICT DO NOTHING', '009_payu_hosted_checkout');
 }
 
 export async function seedInitialData(db, { getIstNow, addDaysToIso, hashPassword }) {

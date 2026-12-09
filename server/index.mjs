@@ -28,6 +28,13 @@ import {
   renderTemplateBody,
 } from './whatsappService.mjs';
 import { translateProductNameServer } from './translateService.mjs';
+import {
+  buildPayuFormParams,
+  formatPayuAmount,
+  generatePayuTxnId,
+  getPayuConfig as resolvePayuConfigFromEnv,
+  verifyPayuReverseHash,
+} from './payuHash.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1030,6 +1037,546 @@ async function verifyAndSettleCashfreeOrder({ order, cfRow, via = 'api' }) {
   return { settled: false, payment: updated, order_payment_status: order.payment_status };
 }
 
+const PAYU_ORDER_EXPIRY_MINUTES = Math.max(5, Math.min(180, Number(process.env.PAYU_ORDER_EXPIRY_MINUTES || 30)));
+const PAYU_ORDER_EXPIRY_MS = PAYU_ORDER_EXPIRY_MINUTES * 60 * 1000;
+
+function getPayuConfig() {
+  return resolvePayuConfigFromEnv(process.env);
+}
+
+function isPayuConfigured() {
+  return getPayuConfig().configured;
+}
+
+async function callPayuPostService(command, var1, extraParams = {}) {
+  const cfg = getPayuConfig();
+  if (cfg.invalidEnv) {
+    throw new Error('Invalid PAYU_ENV. Expected "test" or "production".');
+  }
+  if (!cfg.configured) {
+    throw new Error(`PayU (${cfg.mode}) credentials are not configured.`);
+  }
+  if (
+    cfg.postServiceUrl !== 'https://test.payu.in/merchant/postservice?form=2' &&
+    cfg.postServiceUrl !== 'https://info.payu.in/merchant/postservice?form=2'
+  ) {
+    throw new Error('Blocked invalid PayU API endpoint.');
+  }
+
+  const hash = crypto
+    .createHash('sha512')
+    .update(`${cfg.key}|${command}|${var1}|${cfg.salt}`, 'utf8')
+    .digest('hex')
+    .toLowerCase();
+
+  const formParams = new URLSearchParams({
+    key: cfg.key,
+    command,
+    var1,
+    ...extraParams,
+    hash,
+  });
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  let res;
+  try {
+    res = await fetch(cfg.postServiceUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json',
+      },
+      body: formParams.toString(),
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const text = await res.text();
+  let json = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    json = { raw: text };
+  }
+  if (!res.ok) {
+    const err = new Error(json?.msg || json?.message || `PayU API error (${res.status})`);
+    err.statusCode = res.status;
+    err.payload = json;
+    throw err;
+  }
+  return json;
+}
+
+async function verifyPayuPayment(txnid, { retryNotFound = false } = {}) {
+  let response = await callPayuPostService('verify_payment', txnid);
+  let detail = response?.transaction_details?.[txnid] || null;
+  const isNotFound =
+    !detail ||
+    String(detail?.status || '').toLowerCase() === 'not found' ||
+    String(detail?.mihpayid || '').toLowerCase() === 'not found';
+  if (retryNotFound && isNotFound) {
+    await new Promise((r) => setTimeout(r, 1200));
+    response = await callPayuPostService('verify_payment', txnid);
+    detail = response?.transaction_details?.[txnid] || null;
+  }
+  return { response, detail };
+}
+
+function sanitizePayuPaymentForCustomer(row) {
+  if (!row) return null;
+  const { raw_init_payload: _rawInit, raw_response_payload: _rawResp, ...safe } = row;
+  return safe;
+}
+
+function resolveTrustedOrigin(req, mode) {
+  const candidates = [];
+  if (process.env.FRONTEND_URL) candidates.push(process.env.FRONTEND_URL);
+  if (req.headers.origin) {
+    const normOrigin = String(req.headers.origin).trim().replace(/\/+$/, '');
+    if (ALLOWED_ORIGINS.includes(normOrigin)) candidates.push(normOrigin);
+  }
+  if (mode === 'production' && IS_PROD) {
+    candidates.push('https://poonthalir-one.vercel.app');
+  }
+  if (process.env.BETTER_AUTH_URL) candidates.push(process.env.BETTER_AUTH_URL);
+  const hostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  const protoHeader = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+  if (!IS_PROD && hostHeader && /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(hostHeader)) {
+    candidates.push(`${protoHeader || 'http'}://${hostHeader}`);
+  }
+  const chosen = (candidates.find(Boolean) || ALLOWED_ORIGINS[0] || `http://127.0.0.1:${PORT}`).replace(/\/+$/, '');
+  if (mode === 'production' && chosen.startsWith('http://') && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(chosen)) {
+    return chosen.replace(/^http:\/\//i, 'https://');
+  }
+  return chosen;
+}
+
+function resolvePayuCallbackBaseUrl(req, mode) {
+  if (process.env.PAYU_CALLBACK_BASE_URL) {
+    return String(process.env.PAYU_CALLBACK_BASE_URL).trim().replace(/\/+$/, '');
+  }
+  if (process.env.RENDER_EXTERNAL_URL) {
+    return String(process.env.RENDER_EXTERNAL_URL).trim().replace(/\/+$/, '');
+  }
+  if (process.env.BETTER_AUTH_URL) {
+    return String(process.env.BETTER_AUTH_URL).trim().replace(/\/+$/, '');
+  }
+  const hostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  const protoHeader = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+  if (!IS_PROD && hostHeader && /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(hostHeader)) {
+    return `${protoHeader || 'http'}://${hostHeader}`;
+  }
+  return resolveTrustedOrigin(req, mode);
+}
+
+async function releaseOrderInventoryAtomic(
+  tx,
+  order,
+  {
+    nextOrderStatus = 'cancelled',
+    cancelReason = 'Order cancelled',
+    historyNote = `Updated to ${nextOrderStatus}`,
+    movementType = 'order_cancel_restore',
+    changedBy = 'system',
+  } = {}
+) {
+  const claim = await tx.run(
+    `UPDATE customer_orders
+     SET stock_released = 1,
+         order_status = ?,
+         cancel_reason = COALESCE(cancel_reason, ?),
+         cancellation_requested = CASE WHEN ? = 'cancelled' THEN 0 ELSE cancellation_requested END,
+         updated_at = datetime('now')
+     WHERE id = ? AND COALESCE(stock_released, 0) = 0 AND order_status <> 'collected'`,
+    nextOrderStatus,
+    cancelReason,
+    nextOrderStatus,
+    order.id
+  );
+  const changed = Number(claim?.changes ?? claim?.rowCount ?? 0);
+  if (changed === 0) return false;
+
+  const items = await tx.all('SELECT * FROM order_items WHERE order_id = ?', order.id);
+  const restoreProdSql = 'UPDATE products SET stock_quantity = stock_quantity + ?, updated_at = datetime(\'now\') WHERE id = ?';
+  const restoreVarSql = 'UPDATE product_variants SET stock_quantity = stock_quantity + ?, updated_at = datetime(\'now\') WHERE id = ?';
+  const touched = new Set();
+
+  for (const item of items) {
+    if (item.variant_id) {
+      await tx.run(restoreVarSql, item.quantity, item.variant_id);
+      const afterV = await tx.get('SELECT stock_quantity FROM product_variants WHERE id = ?', item.variant_id);
+      if (item.product_id && afterV) {
+        await recordStockMovement(
+          {
+            productId: item.product_id,
+            variantId: item.variant_id,
+            movementType,
+            quantityDelta: item.quantity,
+            stockAfter: afterV.stock_quantity,
+            reason: `${order.order_number}: ${historyNote}`,
+            referenceId: order.id,
+            adminEmail: changedBy === 'system' ? null : changedBy,
+          },
+          tx
+        );
+        touched.add(item.product_id);
+      }
+    } else if (item.product_id) {
+      await tx.run(restoreProdSql, item.quantity, item.product_id);
+      const afterP = await tx.get('SELECT stock_quantity FROM products WHERE id = ?', item.product_id);
+      if (afterP) {
+        await recordStockMovement(
+          {
+            productId: item.product_id,
+            variantId: null,
+            movementType,
+            quantityDelta: item.quantity,
+            stockAfter: afterP.stock_quantity,
+            reason: `${order.order_number}: ${historyNote}`,
+            referenceId: order.id,
+            adminEmail: changedBy === 'system' ? null : changedBy,
+          },
+          tx
+        );
+      }
+    }
+  }
+  for (const pid of touched) await syncProductSummaryFromVariants(pid, tx);
+  await tx.run("UPDATE pickup_bookings SET status = 'cancelled' WHERE order_id = ?", order.id);
+
+  if (order.order_status !== nextOrderStatus) {
+    await tx.run(
+      `INSERT INTO order_status_history (id, order_id, from_status, to_status, note, changed_by)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      crypto.randomUUID(),
+      order.id,
+      order.order_status,
+      nextOrderStatus,
+      historyNote,
+      changedBy
+    );
+  }
+  return true;
+}
+
+async function expireAndReleaseOrderIfNeeded(orderId, { checkGateway = true } = {}) {
+  const order = await db.get('SELECT * FROM customer_orders WHERE id = ?', orderId);
+  if (!order) return { expired: false, settled: false, order: null };
+  if (
+    order.payment_status !== 'pending_payment' ||
+    order.order_status === 'cancelled' ||
+    Boolean(order.stock_released) ||
+    !order.payment_expires_at
+  ) {
+    return { expired: false, settled: false, order };
+  }
+  const expMs = Date.parse(order.payment_expires_at);
+  if (!Number.isFinite(expMs) || Date.now() < expMs) {
+    return { expired: false, settled: false, order };
+  }
+
+  // Race guard: verify with gateway BEFORE releasing reserved inventory
+  if (checkGateway && order.payment_method === 'payu_online' && isPayuConfigured()) {
+    const attempts = await db.all(
+      `SELECT * FROM payu_payments WHERE order_id = ? ORDER BY created_at DESC LIMIT 5`,
+      order.id
+    );
+    for (const att of attempts) {
+      if (att.status === 'EXPIRED' && !att.mihpayid) continue;
+      try {
+        const res = await verifyAndSettlePayuOrder({ order, payuRow: att, via: 'api' });
+        if (res.settled) {
+          const fresh = await db.get('SELECT * FROM customer_orders WHERE id = ?', order.id);
+          return { expired: false, settled: true, order: fresh };
+        }
+      } catch {
+        // If PayU verify API fails/times out right at expiry, do NOT blindly release stock if attempt is still PENDING
+        return { expired: false, settled: false, order };
+      }
+    }
+  }
+
+  let didExpire = false;
+  await db.transaction(async (tx) => {
+    const fresh = await tx.get('SELECT * FROM customer_orders WHERE id = ?', order.id);
+    if (!fresh || fresh.payment_status !== 'pending_payment' || fresh.order_status === 'cancelled' || Boolean(fresh.stock_released)) {
+      return;
+    }
+    await tx.run(
+      `UPDATE payu_payments SET status = 'EXPIRED', updated_at = datetime('now')
+       WHERE order_id = ? AND status IN ('CREATED', 'PENDING')`,
+      order.id
+    );
+    didExpire = await releaseOrderInventoryAtomic(tx, fresh, {
+      nextOrderStatus: 'cancelled',
+      cancelReason: 'Online payment reservation expired before completion',
+      historyNote: 'Auto-cancelled after payment reservation expiry; reserved inventory restored',
+      movementType: 'order_expired_release',
+      changedBy: 'system',
+    });
+  });
+
+  const after = await db.get('SELECT * FROM customer_orders WHERE id = ?', order.id);
+  return { expired: didExpire, settled: false, order: after };
+}
+
+async function releaseExpiredUnpaidOrders() {
+  try {
+    const nowIso = new Date().toISOString();
+    const candidates = await db.all(
+      `SELECT id, payment_expires_at FROM customer_orders
+       WHERE payment_status = 'pending_payment'
+         AND order_status <> 'cancelled'
+         AND COALESCE(stock_released, 0) = 0
+         AND payment_expires_at IS NOT NULL
+         AND payment_expires_at <= ?
+       LIMIT 25`,
+      nowIso
+    );
+    for (const c of candidates) {
+      await expireAndReleaseOrderIfNeeded(c.id, { checkGateway: true }).catch(() => {});
+    }
+  } catch {
+    // Non-fatal background sweep error
+  }
+}
+
+async function verifyAndSettlePayuOrder({ order, payuRow, via = 'api', retryNotFound = false }) {
+  const { response: verifyResp, detail: txnDetail } = await verifyPayuPayment(payuRow.txnid, { retryNotFound });
+  const expectedAmount = Number(Number(order.total_amount).toFixed(2));
+  const statusLower = String(txnDetail?.status || '').trim().toLowerCase();
+  const unmappedLower = String(txnDetail?.unmappedstatus || '').trim().toLowerCase();
+  const mihpayid = String(txnDetail?.mihpayid || '').trim();
+  const mihpayidValid = Boolean(mihpayid) && mihpayid.toLowerCase() !== 'not found';
+  const txnMatch = !txnDetail?.txnid || String(txnDetail.txnid).trim() === payuRow.txnid;
+  const cfgKey = getPayuConfig().key;
+  const respKey = txnDetail?.key || txnDetail?.merchant_key ? String(txnDetail.key || txnDetail.merchant_key).trim() : cfgKey;
+  const keyOk = respKey === cfgKey;
+  const currencyVal = txnDetail?.currency ? String(txnDetail.currency).trim().toUpperCase() : 'INR';
+  const currencyOk = currencyVal === 'INR';
+  const rawAmt = txnDetail?.amt ?? txnDetail?.transaction_amount ?? txnDetail?.amount;
+  const parsedAmt = Number(rawAmt);
+  const amountOk = Number.isFinite(parsedAmt) && Math.abs(parsedAmt - expectedAmount) <= 0.01;
+
+  if (statusLower === 'success' && mihpayidValid && txnMatch && keyOk && currencyOk && amountOk) {
+    const payMode = txnDetail?.mode ? String(txnDetail.mode).trim().toUpperCase() : null;
+    const bankCode = txnDetail?.bankcode ? String(txnDetail.bankcode).trim() : null;
+    const bankRefNum = txnDetail?.bank_ref_num
+      ? String(txnDetail.bank_ref_num).trim()
+      : txnDetail?.bank_ref_no
+        ? String(txnDetail.bank_ref_no).trim()
+        : null;
+    const netDebit = Number.isFinite(Number(txnDetail?.net_amount_debit))
+      ? Number(txnDetail.net_amount_debit)
+      : null;
+    const addCharges = Number.isFinite(Number(txnDetail?.additional_charges ?? txnDetail?.additionalCharges))
+      ? Number(txnDetail?.additional_charges ?? txnDetail?.additionalCharges)
+      : null;
+
+    let finalOrderPaymentStatus = order.payment_status;
+    let settled = false;
+    let shouldSendConfirmation = false;
+    let lateAfterExpiry = false;
+
+    await db.transaction(async (tx) => {
+      const freshOrder = await tx.get('SELECT * FROM customer_orders WHERE id = ?', order.id);
+      if (!freshOrder) throw new Error('Order not found.');
+      const freshPayu = await tx.get('SELECT * FROM payu_payments WHERE id = ?', payuRow.id);
+      const otherPaidPayu = await tx.get(
+        `SELECT id FROM payu_payments WHERE order_id = ? AND status = 'PAID' AND id != ? LIMIT 1`,
+        order.id,
+        payuRow.id
+      );
+      const paidCf = await tx.get(
+        `SELECT id FROM cashfree_payments WHERE order_id = ? AND status = 'PAID' LIMIT 1`,
+        order.id
+      );
+      const paidUpi = await tx.get(
+        `SELECT id FROM upi_payment_attempts WHERE order_id = ? AND status = 'PAID' LIMIT 1`,
+        order.id
+      );
+
+      if (
+        otherPaidPayu ||
+        paidCf ||
+        paidUpi ||
+        ['paid_cashfree', 'paid_upi', 'paid_at_store', 'refunded'].includes(freshOrder.payment_status)
+      ) {
+        finalOrderPaymentStatus = freshOrder.payment_status;
+        settled = freshOrder.payment_status === 'paid_payu';
+        return;
+      }
+
+      const prevVia = freshPayu?.verified_via || null;
+      const nextVia =
+        prevVia && prevVia !== via && (prevVia === 'webhook' || via === 'webhook' || prevVia === 'both')
+          ? 'both'
+          : prevVia === 'both'
+            ? 'both'
+            : via;
+
+      // Reject settlement if order already expired/cancelled and inventory was released
+      if (freshOrder.order_status === 'cancelled' || Boolean(freshOrder.stock_released)) {
+        lateAfterExpiry = true;
+        finalOrderPaymentStatus = freshOrder.payment_status;
+        settled = false;
+        const lateNote = `[Late PayU Payment mihpayid=${mihpayid} txnid=${payuRow.txnid} received after order expiry/cancellation; manual refund/review required]`;
+        const nextAdminNotes = freshOrder.admin_notes?.includes(mihpayid)
+          ? freshOrder.admin_notes
+          : [freshOrder.admin_notes, lateNote].filter(Boolean).join('\n');
+        await tx.run(
+          `UPDATE payu_payments
+           SET status = 'PAID', mihpayid = ?, net_amount_debit = COALESCE(?, net_amount_debit),
+               additional_charges = COALESCE(?, additional_charges), unmapped_status = ?,
+               payment_mode = COALESCE(?, payment_mode), bank_code = COALESCE(?, bank_code),
+               bank_ref_num = COALESCE(?, bank_ref_num), payment_message = ?,
+               verified_via = ?, raw_response_payload = ?, paid_at = COALESCE(paid_at, datetime('now')),
+               updated_at = datetime('now')
+           WHERE id = ?`,
+          mihpayid,
+          netDebit,
+          addCharges,
+          unmappedLower || 'captured',
+          payMode,
+          bankCode,
+          bankRefNum,
+          'Late payment received after order expiry/cancellation — manual refund review required',
+          nextVia,
+          JSON.stringify(verifyResp),
+          payuRow.id
+        );
+        await tx.run(
+          `UPDATE customer_orders SET admin_notes = ?, updated_at = datetime('now') WHERE id = ?`,
+          nextAdminNotes,
+          order.id
+        );
+        return;
+      }
+
+      if (freshPayu?.status !== 'PAID') {
+        await tx.run(
+          `UPDATE payu_payments
+           SET status = 'PAID', mihpayid = ?, net_amount_debit = COALESCE(?, net_amount_debit),
+               additional_charges = COALESCE(?, additional_charges), unmapped_status = ?,
+               payment_mode = COALESCE(?, payment_mode), bank_code = COALESCE(?, bank_code),
+               bank_ref_num = COALESCE(?, bank_ref_num), error_code = NULL,
+               payment_message = ?, verified_via = ?, raw_response_payload = ?,
+               paid_at = datetime('now'), updated_at = datetime('now')
+           WHERE id = ?`,
+          mihpayid,
+          netDebit,
+          addCharges,
+          unmappedLower || 'captured',
+          payMode,
+          bankCode,
+          bankRefNum,
+          'Transaction successful',
+          nextVia,
+          JSON.stringify(verifyResp),
+          payuRow.id
+        );
+      } else if (freshPayu.verified_via !== nextVia) {
+        await tx.run(
+          `UPDATE payu_payments SET verified_via = ?, updated_at = datetime('now') WHERE id = ?`,
+          nextVia,
+          payuRow.id
+        );
+      }
+
+      if (freshOrder.payment_status !== 'paid_payu') {
+        const upd = await tx.run(
+          `UPDATE customer_orders
+           SET payment_status = 'paid_payu',
+               payment_method = 'payu_online',
+               payment_gateway = 'payu',
+               updated_at = datetime('now')
+           WHERE id = ? AND payment_status = 'pending_payment' AND COALESCE(stock_released, 0) = 0 AND order_status <> 'cancelled'`,
+          order.id
+        );
+        shouldSendConfirmation = Number(upd?.changes ?? upd?.rowCount ?? 0) > 0;
+      }
+      const afterOrder = await tx.get('SELECT payment_status FROM customer_orders WHERE id = ?', order.id);
+      finalOrderPaymentStatus = afterOrder?.payment_status || 'pending_payment';
+      settled = finalOrderPaymentStatus === 'paid_payu';
+    });
+
+    const updated = await db.get('SELECT * FROM payu_payments WHERE id = ?', payuRow.id);
+    if (settled && shouldSendConfirmation) {
+      void whatsappService.enqueueOrderNotification(order.id, 'payment_confirmation').catch(() => {});
+    }
+    return {
+      settled,
+      lateAfterExpiry,
+      payment: updated,
+      order_payment_status: finalOrderPaymentStatus,
+    };
+  }
+
+  // Non-success: failure / pending / mismatch / not found — NEVER mark order paid
+  let mappedStatus = payuRow.status;
+  let failureMsg = null;
+  if (statusLower === 'success' && (!mihpayidValid || !txnMatch || !keyOk || !currencyOk || !amountOk)) {
+    mappedStatus = 'FAILED';
+    failureMsg = !keyOk
+      ? 'Merchant key mismatch during verification'
+      : !txnMatch
+      ? 'Transaction ID mismatch during verification'
+      : !currencyOk
+        ? `Unsupported currency: ${currencyVal}`
+        : !amountOk
+          ? `Amount mismatch: expected ${expectedAmount}, got ${rawAmt}`
+          : 'Missing PayU payment reference';
+  } else if (statusLower === 'failure') {
+    mappedStatus = unmappedLower === 'usercancelled' ? 'CANCELLED' : 'FAILED';
+    failureMsg = txnDetail?.error_Message || txnDetail?.field9 || 'Payment not completed';
+  } else if (statusLower === 'pending') {
+    mappedStatus = 'PENDING';
+    failureMsg = txnDetail?.error_Message || 'Payment confirmation pending at bank';
+  }
+
+  if (mappedStatus !== payuRow.status || failureMsg || txnDetail) {
+    await db.run(
+      `UPDATE payu_payments
+       SET status = ?,
+           mihpayid = COALESCE(?, mihpayid),
+           unmapped_status = COALESCE(?, unmapped_status),
+           payment_mode = COALESCE(?, payment_mode),
+           bank_code = COALESCE(?, bank_code),
+           bank_ref_num = COALESCE(?, bank_ref_num),
+           error_code = COALESCE(?, error_code),
+           payment_message = COALESCE(?, payment_message),
+           raw_response_payload = COALESCE(?, raw_response_payload),
+           updated_at = datetime('now')
+       WHERE id = ? AND status != 'PAID'`,
+      mappedStatus,
+      mihpayidValid ? mihpayid : null,
+      unmappedLower || null,
+      txnDetail?.mode ? String(txnDetail.mode).trim().toUpperCase() : null,
+      txnDetail?.bankcode ? String(txnDetail.bankcode).trim() : null,
+      txnDetail?.bank_ref_num ? String(txnDetail.bank_ref_num).trim() : null,
+      txnDetail?.error_code || txnDetail?.error || null,
+      failureMsg,
+      verifyResp ? JSON.stringify(verifyResp) : null,
+      payuRow.id
+    );
+    if ((mappedStatus === 'FAILED' || mappedStatus === 'CANCELLED') && payuRow.status !== 'FAILED' && payuRow.status !== 'CANCELLED') {
+      void whatsappService.enqueueOrderNotification(order.id, 'payment_failed').catch(() => {});
+    }
+  }
+
+  const updated = await db.get('SELECT * FROM payu_payments WHERE id = ?', payuRow.id);
+  return {
+    settled: false,
+    lateAfterExpiry: false,
+    mismatch: statusLower === 'success' && (!mihpayidValid || !txnMatch || !keyOk || !currencyOk || !amountOk),
+    payment: updated,
+    order_payment_status: order.payment_status,
+  };
+}
+
 // Mount Better Auth before express.json() so it handles its own raw body parsing
 app.all(/^\/api\/auth\/better(\/.*)?$/, (req, res) => betterAuthHandler(req, res));
 
@@ -1038,6 +1585,17 @@ app.use(
     limit: '20mb',
     verify: (req, _res, buf) => {
       req.rawBody = buf.toString('utf8');
+    },
+  })
+);
+app.use(
+  express.urlencoded({
+    extended: false,
+    limit: '2mb',
+    verify: (req, _res, buf) => {
+      if (req.rawBody === undefined) {
+        req.rawBody = buf.toString('utf8');
+      }
     },
   })
 );
@@ -1157,7 +1715,7 @@ app.use(async (req, res, next) => {
       const products = await hydrateProducts(rawProducts, { onlyActiveVariants: true, includeAdminFields: false });
       const promotions = promotionsRows.map(normalizePromo);
       const holidays = holidaysRows.map(normalizeHoliday);
-      const cfCfg = getCashfreeConfig();
+      const payuCfg = getPayuConfig();
 
       res.setHeader('Cache-Control', 'no-store');
       return sendJson(res, 200, {
@@ -1167,8 +1725,10 @@ app.use(async (req, res, next) => {
         products,
         promotions,
         holidays,
-        cashfree_enabled: cfCfg.configured,
-        cashfree_mode: cfCfg.mode,
+        online_payment_enabled: payuCfg.configured,
+        payu_enabled: payuCfg.configured,
+        payu_mode: payuCfg.mode,
+        cashfree_enabled: false,
       });
     }
 
@@ -1330,11 +1890,25 @@ app.use(async (req, res, next) => {
       const rawPaymentMethod = body.payment_method === undefined || body.payment_method === null || body.payment_method === ''
         ? 'pay_at_store'
         : String(body.payment_method).trim();
-      if (rawPaymentMethod !== 'pay_at_store' && rawPaymentMethod !== 'cashfree_upi') {
-        return sendJson(res, 400, { error: 'Invalid or retired payment method. Please select Cashfree Online Payment or Pay at Store.' });
+      if (rawPaymentMethod === 'cashfree_upi') {
+        return sendJson(res, 400, {
+          error: 'Cashfree online payment has been retired. Please select PayU Online Payment or Pay at Store.',
+        });
+      }
+      if (rawPaymentMethod !== 'pay_at_store' && rawPaymentMethod !== 'payu_online') {
+        return sendJson(res, 400, { error: 'Invalid payment method. Please select PayU Online Payment or Pay at Store.' });
       }
       const paymentMethod = rawPaymentMethod;
       const items = Array.isArray(body.items) ? body.items : [];
+      const rawCustomerEmail = String(body.customer_email || '').trim().toLowerCase();
+      let resolvedCustomerEmail = rawCustomerEmail;
+      if (!resolvedCustomerEmail) {
+        const custSess = await getSessionFromReq(req).catch(() => null);
+        if (custSess?.user?.email) {
+          resolvedCustomerEmail = String(custSess.user.email).trim().toLowerCase();
+        }
+      }
+      const isValidEmailFormat = (val) => /^[^\s@]{1,64}@[^\s@]+\.[A-Za-z]{2,}$/.test(String(val || '').trim());
 
       if (idempotencyKey) {
         const dupOrder = (await db.get('SELECT * FROM customer_orders WHERE idempotency_key = ?', idempotencyKey));
@@ -1351,6 +1925,8 @@ app.use(async (req, res, next) => {
             pickup_date: dupOrder.pickup_date,
             pickup_slot_label: dupOrder.pickup_slot_label,
             payment_method: dupOrder.payment_method || 'pay_at_store',
+            payment_gateway: dupOrder.payment_gateway || null,
+            payment_expires_at: dupOrder.payment_expires_at || null,
             customer_token: signToken({ type: 'customer', mobile: dupOrder.customer_mobile, exp: Date.now() + 86400000 }),
             payment_token: signToken({
               type: 'upi_payment',
@@ -1363,8 +1939,15 @@ app.use(async (req, res, next) => {
         }
       }
 
-      if (paymentMethod === 'cashfree_upi' && !isCashfreeConfigured()) {
-        return sendJson(res, 400, { error: 'Cashfree online payment is not currently configured.' });
+      if (paymentMethod === 'payu_online') {
+        if (!isPayuConfigured()) {
+          return sendJson(res, 400, { error: 'PayU online payment is not currently configured.' });
+        }
+        if (!resolvedCustomerEmail || !isValidEmailFormat(resolvedCustomerEmail)) {
+          return sendJson(res, 400, { error: 'A valid customer email address is required for PayU online payment.' });
+        }
+      } else if (resolvedCustomerEmail && !isValidEmailFormat(resolvedCustomerEmail)) {
+        return sendJson(res, 400, { error: 'Please enter a valid email address.' });
       }
 
       if (customerName.length < 2) return sendJson(res, 400, { error: 'Please enter your full name.' });
@@ -1390,6 +1973,12 @@ app.use(async (req, res, next) => {
       let loyaltyPointsUsed = 0;
       let loyaltyPointsEarned = 0;
       let slotLabel = '';
+
+      const paymentGateway = paymentMethod === 'payu_online' ? 'payu' : 'pay_at_store';
+      const paymentExpiresAt =
+        paymentMethod === 'payu_online'
+          ? new Date(Date.now() + PAYU_ORDER_EXPIRY_MS).toISOString()
+          : null;
 
       try {
         await db.transaction(async (tx) => {
@@ -1447,17 +2036,18 @@ app.use(async (req, res, next) => {
           const priorOrders = (await tx.get(`SELECT COUNT(*) AS cnt FROM customer_orders WHERE customer_mobile = ? AND order_status <> 'cancelled'`, cleanMobile)).cnt;
 
           await tx.run(`INSERT INTO customer_orders (
-              id, order_number, customer_name, customer_mobile, order_notes,
+              id, order_number, customer_name, customer_mobile, customer_email, order_notes,
               pickup_date, pickup_slot_id, pickup_slot_label,
               subtotal, total_amount, promo_code, promotion_id, promo_discount,
               loyalty_points_used, loyalty_discount, loyalty_points_earned, idempotency_key,
-              payment_method, payment_status, order_status, preferred_language, whatsapp_consent
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_payment', 'new_order', ?, ?)`, orderId, orderNumber, customerName, cleanMobile, orderNotes,
+              payment_method, payment_gateway, payment_expires_at, stock_released,
+              payment_status, order_status, preferred_language, whatsapp_consent
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'pending_payment', 'new_order', ?, ?)`, orderId, orderNumber, customerName, cleanMobile, resolvedCustomerEmail || null, orderNotes,
             pickupDate, slot.id, slot.label, subtotal, finalTotal,
             evalRes.primary_promotion?.code || couponCode || null,
             evalRes.primary_promotion?.id || null,
             promoDiscount, loyaltyPointsUsed, loyaltyDiscount, loyaltyPointsEarned, idempotencyKey,
-            paymentMethod, preferredLanguage, whatsappConsent);
+            paymentMethod, paymentGateway, paymentExpiresAt, preferredLanguage, whatsappConsent);
 
           for (const ap of evalRes.applied_promotions) {
             await tx.run(`INSERT INTO promotion_redemptions (id, promotion_id, order_id, customer_mobile, discount_amount)
@@ -1587,6 +2177,8 @@ app.use(async (req, res, next) => {
         pickup_date: pickupDate,
         pickup_slot_label: slotLabel,
         payment_method: paymentMethod,
+        payment_gateway: paymentGateway,
+        payment_expires_at: paymentExpiresAt,
         customer_token: customerToken,
         payment_token: paymentToken,
         whatsapp_notification: notifResult
@@ -1598,177 +2190,14 @@ app.use(async (req, res, next) => {
     // Legacy manual UPI QR & UTR endpoints are retired (410 Gone)
     if (pathname === '/api/upi-payments/initiate' || pathname.startsWith('/api/upi-payments/')) {
       return sendJson(res, 410, {
-        error: 'Manual UPI QR payments have been retired. Please use Cashfree Online Payment or Pay at Store.',
+        error: 'Manual UPI QR payments have been retired. Please use PayU Online Payment or Pay at Store.',
       });
     }
 
-    // Cashfree Payment Endpoints
+    // Legacy Cashfree creation is retired (410 Gone); historical verify & webhook remain read-safe for past orders
     if (pathname === '/api/cashfree/create-order' && method === 'POST') {
-      if (!limitUpiAction(req, res)) return;
-      const cfCfg = getCashfreeConfig();
-      if (!cfCfg.configured) {
-        return sendJson(res, 400, { error: 'Cashfree online payment is not configured.' });
-      }
-      const body = await readBody(req);
-      const orderNumber = String(body.order_number || '').trim().toUpperCase();
-      const retry = Boolean(body.retry);
-      if (!orderNumber) return sendJson(res, 400, { error: 'order_number is required.' });
-
-      const order = await db.get('SELECT * FROM customer_orders WHERE order_number = ?', orderNumber);
-      if (!order) return sendJson(res, 404, { error: 'Order not found.' });
-      if (!(await authorizeCustomerOrderAccess(req, order, url))) {
-        return sendJson(res, 401, { error: 'Unauthorized to access payment for this order.' });
-      }
-      if (order.order_status === 'cancelled') {
-        return sendJson(res, 400, { error: 'Cannot pay for a cancelled order.' });
-      }
-      if (
-        ['paid_cashfree', 'paid_upi', 'paid_at_store', 'refunded'].includes(order.payment_status)
-      ) {
-        return sendJson(res, 409, { error: 'Payment for this order is already completed.' });
-      }
-      const existingPaidCf = await db.get(
-        `SELECT id FROM cashfree_payments WHERE order_id = ? AND status = 'PAID' LIMIT 1`,
-        order.id
-      );
-      const existingPaidUpi = await db.get(
-        `SELECT id FROM upi_payment_attempts WHERE order_id = ? AND status = 'PAID' LIMIT 1`,
-        order.id
-      );
-      if (existingPaidCf || existingPaidUpi) {
-        return sendJson(res, 409, { error: 'Payment for this order is already completed.' });
-      }
-
-      const activeCf = await db.get(
-        `SELECT * FROM cashfree_payments WHERE order_id = ? AND status IN ('CREATED', 'PENDING') ORDER BY created_at DESC LIMIT 1`,
-        order.id
-      );
-
-      if (activeCf && !retry) {
-        const expMs = activeCf.expires_at ? Date.parse(activeCf.expires_at) : NaN;
-        const isExpired = Number.isFinite(expMs) && Date.now() >= expMs;
-        if (!isExpired) {
-          return sendJson(res, 200, {
-            payment: sanitizeCashfreePaymentForCustomer(activeCf),
-            payment_session_id: activeCf.payment_session_id,
-            merchant_order_id: activeCf.merchant_order_id,
-            cashfree_mode: cfCfg.mode,
-          });
-        }
-        await db.run(
-          `UPDATE cashfree_payments SET status = 'EXPIRED', updated_at = datetime('now') WHERE id = ? AND status IN ('CREATED', 'PENDING')`,
-          activeCf.id
-        );
-      }
-
-      if (activeCf && retry) {
-        const priorCheck = await verifyAndSettleCashfreeOrder({ order, cfRow: activeCf, via: 'api' });
-        if (priorCheck.settled) {
-          return sendJson(res, 409, {
-            error: 'Payment for this order has already been completed.',
-            settled: true,
-            payment: sanitizeCashfreePaymentForCustomer(priorCheck.payment),
-          });
-        }
-      }
-
-      const priorCountRow = await db.get('SELECT COUNT(*) AS cnt FROM cashfree_payments WHERE order_id = ?', order.id);
-      const attemptNum = Number(priorCountRow?.cnt || 0) + 1;
-      const suffix = crypto.randomUUID().slice(0, 6).toUpperCase();
-      const merchantOrderId = `${order.order_number}-CF-${attemptNum}-${suffix}`;
-
-      const fwdProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
-      const fwdHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim();
-      const rawHost = fwdHost || String(req.headers.host || 'localhost:5173');
-      const isLocalHost = /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(rawHost);
-      const inferredProto =
-        fwdProto || (cfCfg.mode === 'production' && !isLocalHost ? 'https' : 'http');
-      let reqOrigin = String(
-        req.headers.origin ||
-          process.env.FRONTEND_URL ||
-          (cfCfg.mode === 'production' && IS_PROD ? 'https://poonthalir-one.vercel.app' : '') ||
-          process.env.BETTER_AUTH_URL ||
-          `${inferredProto}://${rawHost}`
-      )
-        .trim()
-        .replace(/\/+$/, '');
-      if (cfCfg.mode === 'production' && reqOrigin.startsWith('http://') && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(reqOrigin)) {
-        reqOrigin = reqOrigin.replace(/^http:\/\//i, 'https://');
-      }
-      const returnUrl = `${reqOrigin}/pay/cashfree/return?order_number=${encodeURIComponent(order.order_number)}&cf_order_id={order_id}`;
-
-      let customerEmail = '';
-      if (order.customer_user_id) {
-        const regUser = await db.get('SELECT email FROM "user" WHERE id = ?', order.customer_user_id).catch(() => null);
-        if (regUser?.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(regUser.email))) {
-          customerEmail = String(regUser.email).trim();
-        }
-      }
-      if (!customerEmail && body.customer_email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(body.customer_email))) {
-        customerEmail = String(body.customer_email).trim();
-      }
-
-      const orderPayload = {
-        order_id: merchantOrderId,
-        order_amount: Number(Number(order.total_amount).toFixed(2)),
-        order_currency: 'INR',
-        customer_details: {
-          customer_id: order.customer_user_id ? `user_${order.customer_user_id}` : `cust_${order.customer_mobile}`,
-          customer_name: order.customer_name,
-          customer_phone: order.customer_mobile,
-          ...(customerEmail ? { customer_email: customerEmail } : {}),
-        },
-        order_meta: {
-          return_url: returnUrl,
-        },
-      };
-
-      const cfResponse = await callCashfreeApi('/orders', {
-        method: 'POST',
-        body: orderPayload,
-      });
-
-      if (!cfResponse?.payment_session_id) {
-        return sendJson(res, 502, { error: 'Cashfree did not return a payment_session_id.' });
-      }
-
-      const expiresAt = cfResponse.order_expiry_time
-        ? String(cfResponse.order_expiry_time)
-        : new Date(Date.now() + 30 * 60 * 1000).toISOString();
-
-      const cfRowId = crypto.randomUUID();
-      await db.transaction(async (tx) => {
-        const freshOrd = await tx.get('SELECT payment_status FROM customer_orders WHERE id = ?', order.id);
-        if (['paid_cashfree', 'paid_upi', 'paid_at_store', 'refunded'].includes(freshOrd?.payment_status)) {
-          throw new Error('Order payment already completed.');
-        }
-        await tx.run(
-          `UPDATE cashfree_payments SET status = 'EXPIRED', updated_at = datetime('now') WHERE order_id = ? AND status IN ('CREATED', 'PENDING')`,
-          order.id
-        );
-        await tx.run(
-          `INSERT INTO cashfree_payments (
-            id, order_id, order_number, cf_order_id, merchant_order_id, payment_session_id,
-            amount, currency, status, expires_at, raw_order_response
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'INR', 'CREATED', ?, ?)`,
-          cfRowId,
-          order.id,
-          order.order_number,
-          cfResponse.cf_order_id ? String(cfResponse.cf_order_id) : null,
-          merchantOrderId,
-          String(cfResponse.payment_session_id),
-          Number(Number(order.total_amount).toFixed(2)),
-          expiresAt,
-          JSON.stringify(cfResponse)
-        );
-      });
-
-      const saved = await db.get('SELECT * FROM cashfree_payments WHERE id = ?', cfRowId);
-      return sendJson(res, 201, {
-        payment: sanitizeCashfreePaymentForCustomer(saved),
-        payment_session_id: saved.payment_session_id,
-        merchant_order_id: saved.merchant_order_id,
-        cashfree_mode: cfCfg.mode,
+      return sendJson(res, 410, {
+        error: 'Cashfree payment initiation has been retired. Please use PayU Online Payment or Pay at Store.',
       });
     }
 
@@ -1792,12 +2221,13 @@ app.use(async (req, res, next) => {
         order.id
       );
       if (!latestCf) {
-        return sendJson(res, 404, { error: 'No Cashfree payment session found for this order.' });
+        return sendJson(res, 404, { error: 'No historical Cashfree payment record found for this order.' });
       }
 
-      if (latestCf.status === 'PAID' && order.payment_status === 'paid_cashfree') {
+      if (latestCf.status === 'PAID' || order.payment_status === 'paid_cashfree' || !isCashfreeConfigured()) {
         return sendJson(res, 200, {
-          settled: true,
+          settled: latestCf.status === 'PAID' && order.payment_status === 'paid_cashfree',
+          historical: true,
           payment: sanitizeCashfreePaymentForCustomer(latestCf),
           order_payment_status: order.payment_status,
           order_total: order.total_amount,
@@ -1807,6 +2237,7 @@ app.use(async (req, res, next) => {
       const result = await verifyAndSettleCashfreeOrder({ order, cfRow: latestCf, via: 'api' });
       return sendJson(res, 200, {
         settled: result.settled,
+        historical: true,
         payment: sanitizeCashfreePaymentForCustomer(result.payment),
         order_payment_status: result.order_payment_status,
         order_total: order.total_amount,
@@ -1858,6 +2289,449 @@ app.use(async (req, res, next) => {
       }
     }
 
+    // PayU India Hosted Checkout Endpoints
+    if (pathname === '/api/payu/create-order' && method === 'POST') {
+      if (!limitUpiAction(req, res)) return;
+      const payuCfg = getPayuConfig();
+      if (payuCfg.maskedOrPlaceholder) {
+        return sendJson(res, 400, {
+          error: 'PayU credentials appear masked or placeholder. Reveal and copy the unmasked Salt v1 from your PayU Dashboard.',
+        });
+      }
+      if (payuCfg.invalidEnv || !payuCfg.configured) {
+        return sendJson(res, 400, { error: 'PayU online payment is not configured.' });
+      }
+      const body = await readBody(req);
+      const orderNumber = String(body.order_number || '').trim().toUpperCase();
+      const retry = Boolean(body.retry);
+      if (!orderNumber) return sendJson(res, 400, { error: 'order_number is required.' });
+
+      let order = await db.get('SELECT * FROM customer_orders WHERE order_number = ?', orderNumber);
+      if (!order) return sendJson(res, 404, { error: 'Order not found.' });
+      if (!(await authorizeCustomerOrderAccess(req, order, url))) {
+        return sendJson(res, 401, { error: 'Unauthorized to access payment for this order.' });
+      }
+
+      // Check and enforce payment reservation expiry before allowing payment attempt
+      const expCheck = await expireAndReleaseOrderIfNeeded(order.id, { checkGateway: true });
+      if (expCheck.order) order = expCheck.order;
+      if (expCheck.settled) {
+        const paidRow = await db.get(
+          `SELECT * FROM payu_payments WHERE order_id = ? AND status = 'PAID' ORDER BY created_at DESC LIMIT 1`,
+          order.id
+        );
+        return sendJson(res, 409, {
+          error: 'Payment for this order has already been completed.',
+          settled: true,
+          payment: sanitizePayuPaymentForCustomer(paidRow),
+        });
+      }
+
+      if (order.order_status === 'cancelled' || Boolean(order.stock_released)) {
+        return sendJson(res, 409, { error: 'Order is cancelled or payment reservation has expired. Please place a new order.' });
+      }
+      if (['paid_payu', 'paid_cashfree', 'paid_upi', 'paid_at_store', 'refunded'].includes(order.payment_status)) {
+        return sendJson(res, 409, { error: 'Payment for this order is already completed.' });
+      }
+
+      const [existingPaidPayu, existingPaidCf, existingPaidUpi] = await Promise.all([
+        db.get(`SELECT id FROM payu_payments WHERE order_id = ? AND status = 'PAID' LIMIT 1`, order.id),
+        db.get(`SELECT id FROM cashfree_payments WHERE order_id = ? AND status = 'PAID' LIMIT 1`, order.id),
+        db.get(`SELECT id FROM upi_payment_attempts WHERE order_id = ? AND status = 'PAID' LIMIT 1`, order.id),
+      ]);
+      if (existingPaidPayu || existingPaidCf || existingPaidUpi) {
+        return sendJson(res, 409, { error: 'Payment for this order is already completed.' });
+      }
+
+      let customerEmail = String(order.customer_email || '').trim().toLowerCase();
+      if (!customerEmail && body.customer_email) {
+        customerEmail = String(body.customer_email).trim().toLowerCase();
+      }
+      if (!customerEmail || !/^[^\s@]{1,64}@[^\s@]+\.[A-Za-z]{2,}$/.test(customerEmail)) {
+        return sendJson(res, 400, { error: 'A valid customer email address is required for PayU payment.' });
+      }
+      if (!order.customer_email) {
+        await db.run(
+          `UPDATE customer_orders SET customer_email = ?, updated_at = datetime('now') WHERE id = ? AND customer_email IS NULL`,
+          customerEmail,
+          order.id
+        );
+      }
+
+      const callbackBase = resolvePayuCallbackBaseUrl(req, payuCfg.mode);
+      const surl = `${callbackBase}/api/payu/callback`;
+      const furl = `${callbackBase}/api/payu/callback`;
+      const amountStr = formatPayuAmount(order.total_amount);
+      const rawFirstName = String(order.customer_name || '').trim().split(/\s+/)[0] || String(order.customer_name || '');
+      const rawProductInfo = `Poonthalir Order ${order.order_number}`;
+      const phone = String(order.customer_mobile || '').replace(/[^0-9]/g, '').slice(-10);
+
+      const activePayu = await db.get(
+        `SELECT * FROM payu_payments WHERE order_id = ? AND status IN ('CREATED', 'PENDING') ORDER BY created_at DESC LIMIT 1`,
+        order.id
+      );
+
+      if (activePayu && !retry) {
+        const expMs = activePayu.expires_at ? Date.parse(activePayu.expires_at) : NaN;
+        const isExpired = Number.isFinite(expMs) && Date.now() >= expMs;
+        if (!isExpired && activePayu.status === 'CREATED') {
+          const formParams = buildPayuFormParams({
+            key: payuCfg.key,
+            salt: payuCfg.salt,
+            txnid: activePayu.txnid,
+            amount: amountStr,
+            productinfo: rawProductInfo,
+            firstname: rawFirstName,
+            email: customerEmail,
+            phone,
+            surl,
+            furl,
+            udf1: order.order_number,
+            udf2: activePayu.id,
+          });
+          return sendJson(res, 200, {
+            payment: sanitizePayuPaymentForCustomer(activePayu),
+            checkout_url: payuCfg.checkoutUrl,
+            form_params: formParams,
+            payu_mode: payuCfg.mode,
+          });
+        }
+        if (activePayu.status === 'PENDING') {
+          const priorCheck = await verifyAndSettlePayuOrder({ order, payuRow: activePayu, via: 'api' });
+          if (priorCheck.settled) {
+            return sendJson(res, 409, {
+              error: 'Payment for this order has already been completed.',
+              settled: true,
+              payment: sanitizePayuPaymentForCustomer(priorCheck.payment),
+            });
+          }
+        }
+      }
+
+      if (activePayu && retry) {
+        const priorCheck = await verifyAndSettlePayuOrder({ order, payuRow: activePayu, via: 'api' });
+        if (priorCheck.settled) {
+          return sendJson(res, 409, {
+            error: 'Payment for this order has already been completed.',
+            settled: true,
+            payment: sanitizePayuPaymentForCustomer(priorCheck.payment),
+          });
+        }
+      }
+
+      const priorCountRow = await db.get('SELECT COUNT(*) AS cnt FROM payu_payments WHERE order_id = ?', order.id);
+      const attemptNum = Number(priorCountRow?.cnt || 0) + 1;
+      const txnid = generatePayuTxnId(order.order_number, attemptNum);
+      if (txnid.length > 25) {
+        return sendJson(res, 500, { error: 'Generated PayU txnid exceeded 25 characters.' });
+      }
+      const payuRowId = crypto.randomUUID();
+      const attemptExpiresAt = order.payment_expires_at || new Date(Date.now() + PAYU_ORDER_EXPIRY_MS).toISOString();
+
+      const formParams = buildPayuFormParams({
+        key: payuCfg.key,
+        salt: payuCfg.salt,
+        txnid,
+        amount: amountStr,
+        productinfo: rawProductInfo,
+        firstname: rawFirstName,
+        email: customerEmail,
+        phone,
+        surl,
+        furl,
+        udf1: order.order_number,
+        udf2: payuRowId,
+      });
+      const sanitizedInitRecord = {
+        txnid: formParams.txnid,
+        amount: formParams.amount,
+        productinfo: formParams.productinfo,
+        firstname: formParams.firstname,
+        email: formParams.email,
+        surl: formParams.surl,
+        furl: formParams.furl,
+        udf1: formParams.udf1,
+        udf2: formParams.udf2,
+      };
+
+      await db.transaction(async (tx) => {
+        const freshOrd = await tx.get(
+          'SELECT payment_status, order_status, stock_released FROM customer_orders WHERE id = ?',
+          order.id
+        );
+        if (
+          !freshOrd ||
+          freshOrd.order_status === 'cancelled' ||
+          Boolean(freshOrd.stock_released) ||
+          ['paid_payu', 'paid_cashfree', 'paid_upi', 'paid_at_store', 'refunded'].includes(freshOrd.payment_status)
+        ) {
+          throw new Error('Order cannot accept a new PayU payment attempt.');
+        }
+        await tx.run(
+          `UPDATE payu_payments SET status = 'EXPIRED', updated_at = datetime('now')
+           WHERE order_id = ? AND status IN ('CREATED', 'PENDING')`,
+          order.id
+        );
+        await tx.run(
+          `INSERT INTO payu_payments (
+            id, order_id, order_number, gateway, txnid, amount, currency,
+            status, expires_at, raw_init_payload
+          ) VALUES (?, ?, ?, 'payu', ?, ?, 'INR', 'CREATED', ?, ?)`,
+          payuRowId,
+          order.id,
+          order.order_number,
+          txnid,
+          Number(amountStr),
+          attemptExpiresAt,
+          JSON.stringify(sanitizedInitRecord)
+        );
+      });
+
+      const saved = await db.get('SELECT * FROM payu_payments WHERE id = ?', payuRowId);
+      return sendJson(res, 201, {
+        payment: sanitizePayuPaymentForCustomer(saved),
+        checkout_url: payuCfg.checkoutUrl,
+        form_params: formParams,
+        payu_mode: payuCfg.mode,
+      });
+    }
+
+    if (pathname.startsWith('/api/payu/verify/') && method === 'GET') {
+      if (!limitUpiAction(req, res)) return;
+      const orderNumber = decodeURIComponent(pathname.split('/').pop() || '').trim().toUpperCase();
+      if (!orderNumber) return sendJson(res, 400, { error: 'Invalid order number.' });
+
+      let order = await db.get('SELECT * FROM customer_orders WHERE order_number = ?', orderNumber);
+      if (!order) return sendJson(res, 404, { error: 'Order not found.' });
+      if (!(await authorizeCustomerOrderAccess(req, order, url))) {
+        return sendJson(res, 401, { error: 'Unauthorized to verify payment for this order.' });
+      }
+
+      const latestPayu = await db.get(
+        `SELECT * FROM payu_payments
+         WHERE order_id = ?
+         ORDER BY CASE WHEN status = 'PAID' THEN 0 WHEN status IN ('CREATED', 'PENDING') THEN 1 ELSE 2 END ASC,
+                  created_at DESC
+         LIMIT 1`,
+        order.id
+      );
+      if (!latestPayu) {
+        return sendJson(res, 404, { error: 'No PayU payment attempt found for this order.' });
+      }
+
+      if (latestPayu.status === 'PAID' && order.payment_status === 'paid_payu') {
+        return sendJson(res, 200, {
+          settled: true,
+          late_after_expiry: false,
+          can_retry: false,
+          payment: sanitizePayuPaymentForCustomer(latestPayu),
+          order_payment_status: order.payment_status,
+          order_status: order.order_status,
+          order_total: order.total_amount,
+        });
+      }
+
+      let result;
+      try {
+        result = await verifyAndSettlePayuOrder({ order, payuRow: latestPayu, via: 'api' });
+      } catch (verifyErr) {
+        const isTimeout = verifyErr?.name === 'AbortError' || /timeout|abort/i.test(String(verifyErr?.message || ''));
+        return sendJson(res, isTimeout ? 504 : 502, {
+          error: isTimeout
+            ? 'PayU payment verification timed out. Please try again in a moment.'
+            : verifyErr?.message || 'Unable to verify payment with PayU right now.',
+        });
+      }
+      const expCheck = await expireAndReleaseOrderIfNeeded(order.id, { checkGateway: false });
+      if (expCheck.order) order = expCheck.order;
+      const freshAfterPayu = await db.get('SELECT * FROM payu_payments WHERE id = ?', latestPayu.id);
+      const canRetry =
+        !result.settled &&
+        !result.lateAfterExpiry &&
+        order.order_status !== 'cancelled' &&
+        !Boolean(order.stock_released) &&
+        order.payment_status === 'pending_payment' &&
+        (!order.payment_expires_at || Date.now() < Date.parse(order.payment_expires_at));
+
+      return sendJson(res, 200, {
+        settled: result.settled,
+        late_after_expiry: Boolean(result.lateAfterExpiry),
+        can_retry: canRetry,
+        payment: sanitizePayuPaymentForCustomer(freshAfterPayu || result.payment),
+        order_payment_status: order.payment_status,
+        order_status: order.order_status,
+        order_total: order.total_amount,
+      });
+    }
+
+    if (pathname === '/api/payu/callback' && method === 'POST') {
+      const payuCfg = getPayuConfig();
+      if (payuCfg.invalidEnv || !payuCfg.configured) {
+        return sendJson(res, 503, { error: 'PayU online payment is not configured.' });
+      }
+      const body = await readBody(req);
+      const txnid = String(body?.txnid || '').trim();
+      if (!txnid || String(body?.key || '').trim() !== payuCfg.key || !verifyPayuReverseHash(body, payuCfg)) {
+        return sendJson(res, 401, { error: 'Invalid PayU callback signature.' });
+      }
+
+      const payuRow = await db.get('SELECT * FROM payu_payments WHERE txnid = ?', txnid);
+      if (!payuRow) {
+        return sendJson(res, 404, { error: 'Unknown PayU transaction reference.' });
+      }
+      const order = await db.get('SELECT * FROM customer_orders WHERE id = ?', payuRow.order_id);
+      if (!order) {
+        return sendJson(res, 404, { error: 'Linked order not found.' });
+      }
+
+      const cbAmount = Number(body?.amount);
+      if (!Number.isFinite(cbAmount) || Math.abs(cbAmount - Number(payuRow.amount)) > 0.01) {
+        return sendJson(res, 400, { error: 'PayU callback amount mismatch.' });
+      }
+
+      const cbStatus = String(body?.status || '').trim().toLowerCase();
+      const cbUnmapped = String(body?.unmappedstatus || '').trim().toLowerCase();
+      const cbMihpayid = body?.mihpayid ? String(body.mihpayid).trim() : null;
+      const cbMode = body?.mode ? String(body.mode).trim().toUpperCase() : null;
+      const cbBankCode = body?.bankcode ? String(body.bankcode).trim() : null;
+      const cbBankRef = body?.bank_ref_num ? String(body.bank_ref_num).trim() : body?.bank_ref_no ? String(body.bank_ref_no).trim() : null;
+      const cbErrMsg = body?.error_Message || body?.field9 || null;
+      const cbErrCode = body?.error || null;
+
+      await db.run(
+        `UPDATE payu_payments
+         SET mihpayid = COALESCE(?, mihpayid),
+             unmapped_status = COALESCE(?, unmapped_status),
+             payment_mode = COALESCE(?, payment_mode),
+             bank_code = COALESCE(?, bank_code),
+             bank_ref_num = COALESCE(?, bank_ref_num),
+             error_code = COALESCE(?, error_code),
+             payment_message = COALESCE(?, payment_message),
+             verified_via = COALESCE(verified_via, 'callback'),
+             raw_response_payload = COALESCE(raw_response_payload, ?),
+             updated_at = datetime('now')
+         WHERE id = ? AND status != 'PAID'`,
+        cbMihpayid,
+        cbUnmapped || null,
+        cbMode,
+        cbBankCode,
+        cbBankRef,
+        cbErrCode,
+        cbErrMsg,
+        JSON.stringify(body),
+        payuRow.id
+      );
+
+      let settled = false;
+      let outcome = 'pending';
+      if (cbStatus === 'success') {
+        try {
+          const freshAttempt = await db.get('SELECT * FROM payu_payments WHERE id = ?', payuRow.id);
+          const settleRes = await verifyAndSettlePayuOrder({
+            order,
+            payuRow: freshAttempt || payuRow,
+            via: 'callback',
+            retryNotFound: true,
+          });
+          settled = Boolean(settleRes.settled);
+          outcome = settled ? 'success' : settleRes.lateAfterExpiry ? 'expired' : 'pending';
+        } catch {
+          outcome = 'pending';
+        }
+      } else if (cbStatus === 'failure') {
+        const mappedStatus = cbUnmapped === 'usercancelled' ? 'CANCELLED' : 'FAILED';
+        await db.run(
+          `UPDATE payu_payments
+           SET status = ?, payment_message = ?, raw_response_payload = ?, updated_at = datetime('now')
+           WHERE id = ? AND status != 'PAID'`,
+          mappedStatus,
+          cbErrMsg || (mappedStatus === 'CANCELLED' ? 'Cancelled by customer' : 'Payment failed'),
+          JSON.stringify(body),
+          payuRow.id
+        );
+        if (payuRow.status !== 'FAILED' && payuRow.status !== 'CANCELLED') {
+          void whatsappService.enqueueOrderNotification(order.id, 'payment_failed').catch(() => {});
+        }
+        outcome = mappedStatus === 'CANCELLED' ? 'cancelled' : 'failure';
+      } else {
+        await db.run(
+          `UPDATE payu_payments SET status = 'PENDING', updated_at = datetime('now') WHERE id = ? AND status = 'CREATED'`,
+          payuRow.id
+        );
+        outcome = 'pending';
+      }
+
+      const frontendOrigin = resolveTrustedOrigin(req, payuCfg.mode);
+      const returnDest = `${frontendOrigin}/pay/payu/return?order_number=${encodeURIComponent(order.order_number)}&txnid=${encodeURIComponent(txnid)}&status=${encodeURIComponent(outcome)}`;
+      res.setHeader('Cache-Control', 'no-store');
+      return res.redirect(303, returnDest);
+    }
+
+    if (pathname === '/api/payu/webhook' && method === 'POST') {
+      const payuCfg = getPayuConfig();
+      if (payuCfg.invalidEnv || !payuCfg.configured) {
+        return sendJson(res, 503, { error: 'PayU online payment is not configured.' });
+      }
+      const body = await readBody(req);
+      const txnid = String(body?.txnid || '').trim();
+      const key = String(body?.key || '').trim();
+      if (!txnid || key !== payuCfg.key || !verifyPayuReverseHash(body, payuCfg)) {
+        return sendJson(res, 401, { error: 'Invalid PayU webhook signature.' });
+      }
+
+      const payuRow = await db.get('SELECT * FROM payu_payments WHERE txnid = ?', txnid);
+      if (!payuRow) {
+        return sendJson(res, 404, { error: 'Unknown PayU transaction reference.' });
+      }
+      const order = await db.get('SELECT * FROM customer_orders WHERE id = ?', payuRow.order_id);
+      if (!order) {
+        return sendJson(res, 404, { error: 'Linked order not found.' });
+      }
+
+      const whAmount = Number(body?.amount);
+      if (!Number.isFinite(whAmount) || Math.abs(whAmount - Number(payuRow.amount)) > 0.01) {
+        return sendJson(res, 400, { error: 'PayU webhook amount mismatch.' });
+      }
+
+      const mihpayid = body?.mihpayid ? String(body.mihpayid).trim() : null;
+      const whStatus = String(body?.status || '').trim().toLowerCase();
+      const whUnmapped = String(body?.unmappedstatus || '').trim().toLowerCase();
+      const whBankRef = body?.bank_ref_num ? String(body.bank_ref_num).trim() : body?.bank_ref_no ? String(body.bank_ref_no).trim() : null;
+
+      const eventKey = crypto
+        .createHash('sha256')
+        .update([mihpayid || '', txnid, whStatus, whUnmapped, String(body?.amount ?? ''), whBankRef || '', String(body?.hash || '')].join('|'))
+        .digest('hex');
+
+      const claimRes = await db.run(
+        `INSERT INTO payu_webhook_events (event_key, event_type, txnid, mihpayid, status)
+         VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+        eventKey,
+        whStatus || null,
+        txnid,
+        mihpayid,
+        whUnmapped || whStatus || null
+      );
+      const claimedRows = Number(claimRes?.changes ?? claimRes?.rowCount ?? 0);
+      if (claimedRows === 0) {
+        return sendJson(res, 200, { ok: true, idempotent: true });
+      }
+
+      try {
+        const settleRes = await verifyAndSettlePayuOrder({ order, payuRow, via: 'webhook' });
+        return sendJson(res, 200, {
+          ok: true,
+          idempotent: false,
+          settled: Boolean(settleRes.settled),
+          order_payment_status: settleRes.order_payment_status,
+        });
+      } catch (whErr) {
+        // Release claim on transient failure so PayU can retry cleanly
+        await db.run('DELETE FROM payu_webhook_events WHERE event_key = ?', eventKey).catch(() => {});
+        return sendJson(res, 500, { error: whErr?.message || 'Temporary error processing PayU webhook.' });
+      }
+    }
+
     // Meta WhatsApp Cloud API Webhook Verification & Delivery Status Callbacks
     if (pathname === '/api/whatsapp/webhook' && method === 'GET') {
       const mode = url.searchParams.get('hub.mode');
@@ -1897,19 +2771,35 @@ app.use(async (req, res, next) => {
       if (!order) {
         return sendJson(res, 404, { error: 'No matching order found for that Order ID and mobile number.' });
       }
-      const [hydrated] = await attachItemsToOrders([order], false);
-      const latestCf = await db.get(
-        `SELECT status, cf_payment_id, cf_order_id, payment_group FROM cashfree_payments
-         WHERE order_id = ?
-         ORDER BY CASE WHEN status = 'PAID' THEN 0 WHEN status IN ('CREATED', 'PENDING') THEN 1 ELSE 2 END ASC,
-                  created_at DESC
-         LIMIT 1`,
-        order.id
-      );
+      const expRes = await expireAndReleaseOrderIfNeeded(order.id, { checkGateway: true }).catch(() => ({ order }));
+      const freshOrder = expRes?.order || order;
+      const [hydrated] = await attachItemsToOrders([freshOrder], false);
+      const [latestCf, latestPayu] = await Promise.all([
+        db.get(
+          `SELECT status, cf_payment_id, cf_order_id, payment_group FROM cashfree_payments
+           WHERE order_id = ?
+           ORDER BY CASE WHEN status = 'PAID' THEN 0 WHEN status IN ('CREATED', 'PENDING') THEN 1 ELSE 2 END ASC,
+                    created_at DESC
+           LIMIT 1`,
+          freshOrder.id
+        ),
+        db.get(
+          `SELECT status, txnid, mihpayid, payment_mode FROM payu_payments
+           WHERE order_id = ?
+           ORDER BY CASE WHEN status = 'PAID' THEN 0 WHEN status IN ('CREATED', 'PENDING') THEN 1 ELSE 2 END ASC,
+                    created_at DESC
+           LIMIT 1`,
+          freshOrder.id
+        ),
+      ]);
       hydrated.latest_cashfree_status = latestCf?.status || null;
       hydrated.latest_cashfree_payment_id = latestCf?.cf_payment_id || null;
       hydrated.latest_cashfree_order_id = latestCf?.cf_order_id || null;
       hydrated.latest_cashfree_payment_group = latestCf?.payment_group || null;
+      hydrated.latest_payu_status = latestPayu?.status || null;
+      hydrated.latest_payu_txnid = latestPayu?.txnid || null;
+      hydrated.latest_payu_mihpayid = latestPayu?.mihpayid || null;
+      hydrated.latest_payu_mode = latestPayu?.payment_mode || null;
       const customerToken = signToken({ type: 'customer', mobile: cleanMobile, exp: Date.now() + 86400000 });
       return sendJson(res, 200, { order: hydrated, customer_token: customerToken });
     }
@@ -1940,18 +2830,32 @@ app.use(async (req, res, next) => {
       const ordersRaw = (await db.all('SELECT * FROM customer_orders WHERE customer_mobile = ? ORDER BY created_at DESC LIMIT 30', verifiedMobile));
       const orders = await attachItemsToOrders(ordersRaw, false);
       for (const ord of orders) {
-        const latestCf = await db.get(
-          `SELECT status, cf_payment_id, cf_order_id, payment_group FROM cashfree_payments
-           WHERE order_id = ?
-           ORDER BY CASE WHEN status = 'PAID' THEN 0 WHEN status IN ('CREATED', 'PENDING') THEN 1 ELSE 2 END ASC,
-                    created_at DESC
-           LIMIT 1`,
-          ord.id
-        );
+        const [latestCf, latestPayu] = await Promise.all([
+          db.get(
+            `SELECT status, cf_payment_id, cf_order_id, payment_group FROM cashfree_payments
+             WHERE order_id = ?
+             ORDER BY CASE WHEN status = 'PAID' THEN 0 WHEN status IN ('CREATED', 'PENDING') THEN 1 ELSE 2 END ASC,
+                      created_at DESC
+             LIMIT 1`,
+            ord.id
+          ),
+          db.get(
+            `SELECT status, txnid, mihpayid, payment_mode FROM payu_payments
+             WHERE order_id = ?
+             ORDER BY CASE WHEN status = 'PAID' THEN 0 WHEN status IN ('CREATED', 'PENDING') THEN 1 ELSE 2 END ASC,
+                      created_at DESC
+             LIMIT 1`,
+            ord.id
+          ),
+        ]);
         ord.latest_cashfree_status = latestCf?.status || null;
         ord.latest_cashfree_payment_id = latestCf?.cf_payment_id || null;
         ord.latest_cashfree_order_id = latestCf?.cf_order_id || null;
         ord.latest_cashfree_payment_group = latestCf?.payment_group || null;
+        ord.latest_payu_status = latestPayu?.status || null;
+        ord.latest_payu_txnid = latestPayu?.txnid || null;
+        ord.latest_payu_mihpayid = latestPayu?.mihpayid || null;
+        ord.latest_payu_mode = latestPayu?.payment_mode || null;
       }
       const loyalty = (await db.get('SELECT * FROM loyalty_accounts WHERE customer_mobile = ?', verifiedMobile)) || null;
       const loyaltyTransactions = loyalty
@@ -2124,7 +3028,14 @@ app.use(async (req, res, next) => {
                   payment_message, verified_via, expires_at, paid_at, created_at, updated_at
            FROM cashfree_payments ORDER BY created_at DESC LIMIT 200`
         );
-        const cfCfg = getCashfreeConfig();
+        const payuPayments = await db.all(
+          `SELECT id, order_id, order_number, gateway, txnid, mihpayid, amount, net_amount_debit,
+                  additional_charges, currency, status, unmapped_status, payment_mode, bank_code,
+                  bank_ref_num, error_code, payment_message, verified_via, refund_request_id,
+                  refund_token, refund_status, expires_at, paid_at, created_at, updated_at
+           FROM payu_payments ORDER BY created_at DESC LIMIT 200`
+        );
+        const payuCfg = getPayuConfig();
 
         return sendJson(res, 200, {
           settings,
@@ -2148,8 +3059,10 @@ app.use(async (req, res, next) => {
           upiAccounts,
           upiAttempts,
           cashfreePayments,
-          cashfreeConfigured: cfCfg.configured,
-          cashfreeMode: cfCfg.mode,
+          cashfreeConfigured: false,
+          payuPayments,
+          payuConfigured: payuCfg.configured,
+          payuMode: payuCfg.mode,
           whatsappConfigured: Boolean(process.env.WHATSAPP_ACCESS_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID),
         });
       }
@@ -2165,13 +3078,13 @@ app.use(async (req, res, next) => {
 
       if (pathname === '/api/admin/payment-settings/upi' && method === 'POST') {
         return sendJson(res, 410, {
-          error: 'Manual UPI payment configuration has been retired. Configure Cashfree environment variables on the server.',
+          error: 'Manual UPI payment configuration has been retired. Configure PayU environment variables on the server.',
         });
       }
 
       if (pathname.match(/^\/api\/admin\/upi-payments\/[^/]+\/verify$/) && method === 'POST') {
         return sendJson(res, 410, {
-          error: 'Manual UPI payment verification has been retired. Cashfree payments are verified automatically.',
+          error: 'Manual UPI payment verification has been retired. PayU online payments are verified automatically.',
         });
       }
 
@@ -3536,7 +4449,7 @@ app.use(async (req, res, next) => {
           order_number: String(body.order_number || 'PNT-20261202-001'),
           order_total: orderTotal,
           amount: orderTotal,
-          payment_status: String(body.payment_status || 'Paid Online (Cashfree)'),
+          payment_status: String(body.payment_status || 'Paid via PayU'),
           pickup_slot: pickupSlot,
           pickup_time: pickupSlot,
           items_summary: String(body.items_summary || 'Ponni Raw Rice (5 kg) x1, Gold Winner Oil (1 L) x2'),
@@ -3588,19 +4501,21 @@ app.use(async (req, res, next) => {
         const nextPaymentStatus = body.payment_status || existing.payment_status;
 
         if (body.payment_status !== undefined && nextPaymentStatus !== existing.payment_status) {
-          const allowedStatuses = ['pending_payment', 'paid_at_store', 'paid_upi', 'paid_cashfree', 'refunded'];
+          const allowedStatuses = ['pending_payment', 'paid_at_store', 'paid_upi', 'paid_cashfree', 'paid_payu', 'refunded'];
           if (!allowedStatuses.includes(nextPaymentStatus)) {
             return sendJson(res, 400, { error: 'Invalid payment status.' });
           }
-          if (nextPaymentStatus === 'paid_cashfree' || nextPaymentStatus === 'paid_upi') {
+          if (nextPaymentStatus === 'paid_payu' || nextPaymentStatus === 'paid_cashfree' || nextPaymentStatus === 'paid_upi') {
             return sendJson(res, 403, {
-              error: 'Online payment statuses cannot be set manually. Only verified Cashfree settlement can mark an online order paid.',
+              error: 'Online payment statuses cannot be set manually. Only verified gateway settlement can mark an online order paid.',
             });
           }
           if (
             nextPaymentStatus === 'paid_at_store' &&
-            (existing.payment_method === 'cashfree_upi' ||
+            (existing.payment_method === 'payu_online' ||
+              existing.payment_method === 'cashfree_upi' ||
               existing.payment_method === 'upi_qr' ||
+              existing.payment_status === 'paid_payu' ||
               existing.payment_status === 'paid_cashfree' ||
               existing.payment_status === 'paid_upi')
           ) {
@@ -3621,54 +4536,37 @@ app.use(async (req, res, next) => {
                  updated_at = datetime('now')
              WHERE id = ?`, nextOrderStatus, nextPaymentStatus, cancelReason, adminNotes, refundAmount, refundNotes, nextOrderStatus, id);
 
-          if (existing.order_status !== nextOrderStatus) {
+          if (existing.order_status !== nextOrderStatus && nextOrderStatus !== 'cancelled') {
             await tx.run(`INSERT INTO order_status_history (id, order_id, from_status, to_status, note, changed_by)
                VALUES (?, ?, ?, ?, ?, ?)`, crypto.randomUUID(), id, existing.order_status, nextOrderStatus,
               cancelReason || body.status_note || `Updated to ${nextOrderStatus}`, admin.email);
           }
 
           if (existing.order_status !== 'cancelled' && nextOrderStatus === 'cancelled') {
-            const items = await tx.all('SELECT * FROM order_items WHERE order_id = ?', id);
-            const restoreProdSql = 'UPDATE products SET stock_quantity = stock_quantity + ? WHERE id = ?';
-            const restoreVarSql = 'UPDATE product_variants SET stock_quantity = stock_quantity + ? WHERE id = ?';
-            const touched = new Set();
-
-            for (const item of items) {
-              if (item.variant_id) {
-                await tx.run(restoreVarSql, item.quantity, item.variant_id);
-                const afterV = await tx.get('SELECT stock_quantity FROM product_variants WHERE id = ?', item.variant_id);
-                if (item.product_id && afterV) {
-                  await recordStockMovement({
-                    productId: item.product_id,
-                    variantId: item.variant_id,
-                    movementType: 'order_cancel_restore',
-                    quantityDelta: item.quantity,
-                    stockAfter: afterV.stock_quantity,
-                    reason: `Order ${existing.order_number} cancelled`,
-                    referenceId: id,
-                    adminEmail: admin.email,
-                  }, tx);
-                  touched.add(item.product_id);
-                }
-              } else if (item.product_id) {
-                await tx.run(restoreProdSql, item.quantity, item.product_id);
-                const afterP = await tx.get('SELECT stock_quantity FROM products WHERE id = ?', item.product_id);
-                if (afterP) {
-                  await recordStockMovement({
-                    productId: item.product_id,
-                    variantId: null,
-                    movementType: 'order_cancel_restore',
-                    quantityDelta: item.quantity,
-                    stockAfter: afterP.stock_quantity,
-                    reason: `Order ${existing.order_number} cancelled`,
-                    referenceId: id,
-                    adminEmail: admin.email,
-                  }, tx);
-                }
-              }
+            await tx.run(
+              `UPDATE payu_payments SET status = 'EXPIRED', updated_at = datetime('now')
+               WHERE order_id = ? AND status IN ('CREATED', 'PENDING')`,
+              id
+            );
+            const restored = await releaseOrderInventoryAtomic(tx, existing, {
+              nextOrderStatus: 'cancelled',
+              cancelReason: cancelReason || `Cancelled by ${admin.email}`,
+              historyNote: cancelReason || body.status_note || 'Order cancelled by admin',
+              movementType: 'order_cancel_restore',
+              changedBy: admin.email,
+            });
+            if (!restored) {
+              await tx.run(
+                `INSERT INTO order_status_history (id, order_id, from_status, to_status, note, changed_by)
+                 VALUES (?, ?, ?, ?, ?, ?)`,
+                crypto.randomUUID(),
+                id,
+                existing.order_status,
+                nextOrderStatus,
+                cancelReason || body.status_note || 'Updated to cancelled',
+                admin.email
+              );
             }
-            for (const pid of touched) await syncProductSummaryFromVariants(pid, tx);
-            await tx.run("UPDATE pickup_bookings SET status = 'cancelled' WHERE order_id = ?", id);
           }
         });
 
@@ -3900,8 +4798,14 @@ const server = app.listen(PORT, HOST, () => {
   console.log(`Poonthalir Express API listening on http://${HOST}:${PORT} (db=${db.mode}, cloudinary=${isCloudinaryConfigured()})`);
 });
 
+const expiryReaperTimer = setInterval(() => {
+  void releaseExpiredUnpaidOrders();
+}, 60 * 1000);
+expiryReaperTimer.unref?.();
+
 async function shutdown(signal) {
   console.log(`Received ${signal}, shutting down gracefully...`);
+  clearInterval(expiryReaperTimer);
   server.close(async () => {
     await db.close();
     process.exit(0);

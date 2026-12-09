@@ -16,6 +16,7 @@ import { CartPage } from './pages/CartPage';
 import { CheckoutPage } from './pages/CheckoutPage';
 import { OrderConfirmationPage } from './pages/OrderConfirmationPage';
 import { CashfreeReturnPage } from './pages/CashfreeReturnPage';
+import { PayuReturnPage } from './pages/PayuReturnPage';
 import { TrackOrderPage } from './pages/TrackOrderPage';
 import { AccountPage } from './pages/AccountPage';
 import {
@@ -64,7 +65,7 @@ function shouldPlayIntroOnLoad(): boolean {
       return false;
     }
     if (navigator.webdriver) return false;
-    if (/bot|crawl|spider|headless|lighthouse|cashfree|slurp|bingpreview/i.test(navigator.userAgent || '')) {
+    if (/bot|crawl|spider|headless|lighthouse|cashfree|payu|slurp|bingpreview/i.test(navigator.userAgent || '')) {
       return false;
     }
     introStartedThisPageLoad = true;
@@ -107,6 +108,7 @@ function CustomerRoutes() {
             <Route path="/cart" element={<CartPage />} />
             <Route path="/checkout" element={<CheckoutPage />} />
             <Route path="/pay/upi/:orderNumber" element={<Navigate to="/track-order" replace />} />
+            <Route path="/pay/payu/return" element={<PayuReturnPage />} />
             <Route path="/pay/cashfree/return" element={<CashfreeReturnPage />} />
             <Route path="/order-confirmation/:orderNumber" element={<OrderConfirmationPage />} />
             <Route path="/track-order" element={<TrackOrderPage />} />

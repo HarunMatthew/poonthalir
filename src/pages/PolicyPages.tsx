@@ -295,7 +295,7 @@ export const TermsPage: React.FC = () => {
             <section className="space-y-1.5">
               <h2 className="text-base font-bold text-[#F5D76E]">3. Payments</h2>
               <p>
-                We offer two payment methods at checkout: <strong>Pay at Store</strong> (payable at our express pickup counter during collection) and <strong>Pay Online</strong> processed securely through Cashfree Payment Gateway (supporting UPI, Google Pay, PhonePe, Paytm, Credit/Debit Cards, and Net Banking). Orders paid online are confirmed only after server-side payment verification.
+                We offer two payment methods at checkout: <strong>Pay at Store</strong> (payable at our express pickup counter during collection) and <strong>Pay Online</strong> processed securely through PayU Hosted Checkout (supporting UPI, Google Pay, PhonePe, Paytm, Credit/Debit Cards, and Net Banking). Orders paid online are confirmed only after server-side payment verification.
               </p>
             </section>
 
@@ -370,7 +370,7 @@ export const RefundPolicyPage: React.FC = () => {
             <section className="space-y-1.5">
               <h2 className="text-base font-bold text-[#F5D76E]">3. Refund Processing Timeline</h2>
               <p>
-                For prepaid online orders paid through Cashfree (UPI, Cards, Net Banking), approved refunds for cancelled or unavailable items are initiated back to your original payment method and typically reflect within <strong>5 to 7 business days</strong>, depending on your bank or UPI provider.
+                For prepaid online orders (UPI, Cards, Net Banking via PayU or historical Cashfree records), approved refunds for cancelled or unavailable items are initiated back to your original payment method and typically reflect within <strong>5 to 7 business days</strong>, depending on your bank or UPI provider.
               </p>
             </section>
 
@@ -429,7 +429,7 @@ export const PrivacyPolicyPage: React.FC = () => {
             <section className="space-y-1.5">
               <h2 className="text-base font-bold text-[#F5D76E]">2. Payment Security</h2>
               <p>
-                Online payments are processed securely by Cashfree Payment Gateway. {settings.store_name} does not store card numbers, CVV, or UPI PINs on its servers.
+                Online payments are processed securely by PayU Payment Gateway (and authorized banking partners). {settings.store_name} does not store card numbers, CVV, or UPI PINs on its servers.
               </p>
             </section>
             <section className="space-y-1.5">

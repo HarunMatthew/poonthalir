@@ -289,7 +289,7 @@ export async function fetchPickupSlotAvailability(
 export async function createPickupOrder(payload: CreateOrderRequest): Promise<CreateOrderResponse> {
   if (isSupabaseConfigured && supabase) {
     if (payload.payment_method && payload.payment_method !== 'pay_at_store') {
-      throw new Error('Online UPI and Cashfree payments are unavailable in Supabase mode. Please select Pay at Store.');
+      throw new Error('Online payments are unavailable in Supabase mode. Please select Pay at Store.');
     }
     const { data, error } = await supabase.rpc('create_pickup_order', {
       p_customer_name: payload.customer_name,
@@ -341,21 +341,44 @@ function buildPaymentAuthHeaders(orderNumber: string): Record<string, string> {
   return {};
 }
 
-export async function createCashfreeOrder(
+export async function createPayuOrder(
   orderNumber: string,
-  options?: { retry?: boolean }
+  options?: { retry?: boolean; customerEmail?: string }
 ): Promise<{
-  payment: import('../types').CashfreePaymentRecord;
-  payment_session_id: string;
-  merchant_order_id: string;
-  cashfree_mode: 'sandbox' | 'production';
+  payment: import('../types').PayuPaymentRecord;
+  checkout_url: string;
+  form_params: Record<string, string>;
+  payu_mode: 'test' | 'production';
 }> {
   return apiRequest(
-    '/api/cashfree/create-order',
+    '/api/payu/create-order',
     {
       method: 'POST',
       headers: buildPaymentAuthHeaders(orderNumber),
-      body: JSON.stringify({ order_number: orderNumber, retry: Boolean(options?.retry) }),
+      body: JSON.stringify({
+        order_number: orderNumber,
+        retry: Boolean(options?.retry),
+        ...(options?.customerEmail ? { customer_email: options.customerEmail } : {}),
+      }),
+    },
+    !getPaymentToken(orderNumber)
+  );
+}
+
+export async function verifyPayuOrder(orderNumber: string): Promise<{
+  settled: boolean;
+  late_after_expiry?: boolean;
+  can_retry?: boolean;
+  payment: import('../types').PayuPaymentRecord;
+  order_payment_status: string;
+  order_status?: string;
+  order_total: number;
+}> {
+  return apiRequest(
+    `/api/payu/verify/${encodeURIComponent(orderNumber)}`,
+    {
+      method: 'GET',
+      headers: buildPaymentAuthHeaders(orderNumber),
     },
     !getPaymentToken(orderNumber)
   );
@@ -363,6 +386,7 @@ export async function createCashfreeOrder(
 
 export async function verifyCashfreeOrder(orderNumber: string): Promise<{
   settled: boolean;
+  historical?: boolean;
   payment: import('../types').CashfreePaymentRecord;
   order_payment_status: string;
   order_total: number;

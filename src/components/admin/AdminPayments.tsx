@@ -12,38 +12,42 @@ import {
   XCircle,
 } from 'lucide-react';
 import { formatCurrency } from '../../lib/utils';
-import type { CashfreePaymentRecord, CustomerOrder, UpiPaymentAttempt } from '../../types';
+import type { CashfreePaymentRecord, CustomerOrder, PayuPaymentRecord, UpiPaymentAttempt } from '../../types';
 
 interface AdminPaymentsProps {
+  payuPayments: PayuPaymentRecord[];
   cashfreePayments: CashfreePaymentRecord[];
   orders: CustomerOrder[];
   upiAttempts: UpiPaymentAttempt[];
-  cashfreeConfigured: boolean;
-  cashfreeMode: 'sandbox' | 'production';
+  payuConfigured: boolean;
+  payuMode: 'test' | 'production';
   onRefresh: () => Promise<void> | void;
   onNavigateOrders?: () => void;
 }
 
-const CF_STATUS_BADGE: Record<string, string> = {
+const GATEWAY_STATUS_BADGE: Record<string, string> = {
   PAID: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
   PENDING: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
   CREATED: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
   FAILED: 'bg-red-500/15 text-red-300 border-red-500/30',
+  CANCELLED: 'bg-red-500/15 text-red-300 border-red-500/30',
   EXPIRED: 'bg-neutral-500/20 text-neutral-300 border-neutral-500/30',
 };
 
 export const AdminPayments: React.FC<AdminPaymentsProps> = ({
+  payuPayments,
   cashfreePayments,
   orders,
   upiAttempts,
-  cashfreeConfigured,
-  cashfreeMode,
+  payuConfigured,
+  payuMode,
   onRefresh,
   onNavigateOrders,
 }) => {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
-  const [viewSource, setViewSource] = useState<'cashfree' | 'historical_upi'>('cashfree');
+  const [viewSource, setViewSource] = useState<'payu' | 'cashfree' | 'historical_upi'>('payu');
+  const [selectedPayuId, setSelectedPayuId] = useState<string | null>(null);
   const [selectedCfId, setSelectedCfId] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -59,6 +63,13 @@ export const AdminPayments: React.FC<AdminPaymentsProps> = ({
     return map;
   }, [orders]);
 
+  const enrichedPayuPayments = useMemo(() => {
+    return payuPayments.map((p) => {
+      const order = orderById.get(p.order_id) || orderByNumber.get(p.order_number) || null;
+      return { payment: p, order };
+    });
+  }, [payuPayments, orderById, orderByNumber]);
+
   const enrichedCfPayments = useMemo(() => {
     return cashfreePayments.map((p) => {
       const order = orderById.get(p.order_id) || orderByNumber.get(p.order_number) || null;
@@ -71,18 +82,35 @@ export const AdminPayments: React.FC<AdminPaymentsProps> = ({
     let paidCount = 0;
     let pendingCount = 0;
     let failedCount = 0;
-    for (const p of cashfreePayments) {
+    for (const p of payuPayments) {
       if (p.status === 'PAID') {
         paidTotal += Number(p.amount || 0);
         paidCount += 1;
       } else if (p.status === 'PENDING' || p.status === 'CREATED') {
         pendingCount += 1;
-      } else if (p.status === 'FAILED' || p.status === 'EXPIRED') {
+      } else if (p.status === 'FAILED' || p.status === 'CANCELLED' || p.status === 'EXPIRED') {
         failedCount += 1;
       }
     }
     return { paidTotal, paidCount, pendingCount, failedCount };
-  }, [cashfreePayments]);
+  }, [payuPayments]);
+
+  const filteredPayu = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return enrichedPayuPayments.filter(({ payment, order }) => {
+      if (statusFilter !== 'ALL' && payment.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        payment.order_number.toLowerCase().includes(q) ||
+        payment.txnid.toLowerCase().includes(q) ||
+        (payment.mihpayid || '').toLowerCase().includes(q) ||
+        (payment.bank_ref_num || '').toLowerCase().includes(q) ||
+        (payment.payment_mode || '').toLowerCase().includes(q) ||
+        (order?.customer_name || '').toLowerCase().includes(q) ||
+        (order?.customer_mobile || '').toLowerCase().includes(q)
+      );
+    });
+  }, [enrichedPayuPayments, search, statusFilter]);
 
   const filteredCf = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -116,6 +144,11 @@ export const AdminPayments: React.FC<AdminPaymentsProps> = ({
     });
   }, [upiAttempts, search, statusFilter, orderById, orderByNumber]);
 
+  const selectedPayuEntry = useMemo(
+    () => enrichedPayuPayments.find((item) => item.payment.id === selectedPayuId) || null,
+    [enrichedPayuPayments, selectedPayuId]
+  );
+
   const selectedEntry = useMemo(
     () => enrichedCfPayments.find((item) => item.payment.id === selectedCfId) || null,
     [enrichedCfPayments, selectedCfId]
@@ -137,22 +170,22 @@ export const AdminPayments: React.FC<AdminPaymentsProps> = ({
         <div>
           <h2 className="text-xl font-bold text-white flex items-center gap-2">
             <CreditCard className="w-5 h-5 text-[#F5D76E]" />
-            Payments & Cashfree Transactions
+            Payments & PayU Transactions
           </h2>
           <p className="text-sm text-neutral-400 mt-0.5">
-            Track verified Cashfree gateway transactions, payment methods, timestamps, and linked customer orders.
+            Track verified PayU Hosted Checkout transactions alongside historical Cashfree and manual UPI records.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <span
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold uppercase ${
-              cashfreeConfigured
+              payuConfigured
                 ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
                 : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
             }`}
           >
             <ShieldCheck className="w-3.5 h-3.5" />
-            Cashfree {cashfreeMode} {cashfreeConfigured ? 'Active' : 'Not Configured'}
+            PayU {payuMode} {payuConfigured ? 'Active' : 'Not Configured'}
           </span>
           <button
             type="button"
@@ -169,7 +202,7 @@ export const AdminPayments: React.FC<AdminPaymentsProps> = ({
       {/* KPI Summary */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="luxury-card rounded-2xl p-4">
-          <p className="text-xs text-neutral-400">Cashfree Collected</p>
+          <p className="text-xs text-neutral-400">PayU Collected</p>
           <p className="mt-1 text-xl font-bold text-[#F5D76E]">{formatCurrency(stats.paidTotal)}</p>
         </div>
         <div className="luxury-card rounded-2xl p-4">
@@ -197,6 +230,17 @@ export const AdminPayments: React.FC<AdminPaymentsProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={() => setViewSource('payu')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold border ${
+              viewSource === 'payu'
+                ? 'bg-[#D4AF37] text-[#0B0B0B] border-[#D4AF37]'
+                : 'bg-[#0B0B0B] text-neutral-300 border-white/10 hover:border-[#D4AF37]/40'
+            }`}
+          >
+            PayU Transactions ({payuPayments.length})
+          </button>
+          <button
+            type="button"
             onClick={() => setViewSource('cashfree')}
             className={`px-3.5 py-2 rounded-xl text-xs font-bold border ${
               viewSource === 'cashfree'
@@ -204,7 +248,7 @@ export const AdminPayments: React.FC<AdminPaymentsProps> = ({
                 : 'bg-[#0B0B0B] text-neutral-300 border-white/10 hover:border-[#D4AF37]/40'
             }`}
           >
-            Cashfree Transactions ({cashfreePayments.length})
+            Historical Cashfree ({cashfreePayments.length})
           </button>
           {upiAttempts.length > 0 && (
             <button
@@ -227,7 +271,7 @@ export const AdminPayments: React.FC<AdminPaymentsProps> = ({
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search order #, mobile, Cashfree ID, txn ID..."
+              placeholder="Search order #, mobile, txnid, mihpayid..."
               className="w-full pl-9 pr-3 py-2 rounded-xl border border-white/15 bg-[#0B0B0B] text-white placeholder-neutral-500 text-xs"
             />
           </div>
@@ -241,6 +285,7 @@ export const AdminPayments: React.FC<AdminPaymentsProps> = ({
             <option value="PENDING">PENDING</option>
             <option value="CREATED">CREATED</option>
             <option value="FAILED">FAILED</option>
+            <option value="CANCELLED">CANCELLED</option>
             <option value="EXPIRED">EXPIRED</option>
           </select>
         </div>
@@ -248,8 +293,77 @@ export const AdminPayments: React.FC<AdminPaymentsProps> = ({
 
       {/* Transactions Table */}
       <div className="luxury-card rounded-2xl p-4 overflow-x-auto">
-        {viewSource === 'cashfree' ? (
+        {viewSource === 'payu' ? (
           <table className="w-full text-xs sm:text-sm">
+            <thead>
+              <tr className="border-b border-white/10 text-left text-xs text-neutral-400">
+                <th className="py-2.5 pr-3">Order #</th>
+                <th className="py-2.5 pr-3">Customer & Mobile</th>
+                <th className="py-2.5 pr-3">PayU txnid</th>
+                <th className="py-2.5 pr-3">mihpayid</th>
+                <th className="py-2.5 pr-3">Amount</th>
+                <th className="py-2.5 pr-3">Mode</th>
+                <th className="py-2.5 pr-3">Bank Ref</th>
+                <th className="py-2.5 pr-3">Status</th>
+                <th className="py-2.5 pr-3">Verified Via</th>
+                <th className="py-2.5 pr-3">Date & Time</th>
+                <th className="py-2.5 text-right">Details</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-white/10">
+              {filteredPayu.length === 0 ? (
+                <tr>
+                  <td colSpan={11} className="py-8 text-center text-neutral-400">
+                    No PayU transactions match your filters.
+                  </td>
+                </tr>
+              ) : (
+                filteredPayu.map(({ payment, order }) => (
+                  <tr key={payment.id} className="hover:bg-white/[0.02]">
+                    <td className="py-3 pr-3 font-mono font-semibold text-white">{payment.order_number}</td>
+                    <td className="py-3 pr-3">
+                      <div className="text-white font-medium">{order?.customer_name || 'Customer'}</div>
+                      <div className="text-xs text-neutral-400 font-mono">{order?.customer_mobile || '—'}</div>
+                    </td>
+                    <td className="py-3 pr-3 font-mono text-xs text-neutral-300">{payment.txnid}</td>
+                    <td className="py-3 pr-3 font-mono text-xs text-neutral-300">{payment.mihpayid || '—'}</td>
+                    <td className="py-3 pr-3 font-bold text-[#F5D76E]">{formatCurrency(payment.amount)}</td>
+                    <td className="py-3 pr-3 text-xs text-neutral-300 uppercase">{payment.payment_mode || 'PayU'}</td>
+                    <td className="py-3 pr-3 font-mono text-xs text-neutral-300">{payment.bank_ref_num || '—'}</td>
+                    <td className="py-3 pr-3">
+                      <span
+                        className={`inline-block text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${
+                          GATEWAY_STATUS_BADGE[payment.status] || GATEWAY_STATUS_BADGE.CREATED
+                        }`}
+                      >
+                        {payment.status}
+                      </span>
+                    </td>
+                    <td className="py-3 pr-3 text-xs text-neutral-300 uppercase">{payment.verified_via || '—'}</td>
+                    <td className="py-3 pr-3 text-xs text-neutral-400 whitespace-nowrap">
+                      {new Date(payment.paid_at || payment.created_at).toLocaleString()}
+                    </td>
+                    <td className="py-3 text-right">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedPayuId(payment.id)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D4AF37]/30 bg-[#0B0B0B] text-[#F5D76E] text-xs font-semibold hover:bg-[#1A1A1A]"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        View
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        ) : viewSource === 'cashfree' ? (
+          <div className="space-y-3">
+            <div className="rounded-xl bg-[#0B0B0B] border border-white/10 px-3.5 py-2.5 text-xs text-neutral-300">
+              <strong className="text-[#F5D76E]">Historical / Retired Gateway (Read-Only):</strong> Cashfree is disabled for new checkouts. Existing transaction records remain preserved for audit and order history.
+            </div>
+            <table className="w-full text-xs sm:text-sm">
             <thead>
               <tr className="border-b border-white/10 text-left text-xs text-neutral-400">
                 <th className="py-2.5 pr-3">Order #</th>
@@ -294,7 +408,7 @@ export const AdminPayments: React.FC<AdminPaymentsProps> = ({
                     <td className="py-3 pr-3">
                       <span
                         className={`inline-block text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${
-                          CF_STATUS_BADGE[payment.status] || CF_STATUS_BADGE.CREATED
+                          GATEWAY_STATUS_BADGE[payment.status] || GATEWAY_STATUS_BADGE.CREATED
                         }`}
                       >
                         {payment.status}
@@ -318,6 +432,7 @@ export const AdminPayments: React.FC<AdminPaymentsProps> = ({
               )}
             </tbody>
           </table>
+          </div>
         ) : (
           <table className="w-full text-xs sm:text-sm">
             <thead>
@@ -358,7 +473,116 @@ export const AdminPayments: React.FC<AdminPaymentsProps> = ({
         )}
       </div>
 
-      {/* Transaction Details Modal */}
+      {/* PayU Transaction Details Modal */}
+      {selectedPayuEntry && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="luxury-card rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto border border-[#D4AF37]/40 p-5 sm:p-6 space-y-5">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-bold text-white">PayU Transaction Details</h3>
+                <p className="text-xs text-neutral-400 font-mono mt-0.5">
+                  Order {selectedPayuEntry.payment.order_number} · {selectedPayuEntry.payment.txnid}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedPayuId(null)}
+                className="p-1.5 rounded-lg border border-white/10 text-neutral-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+              <div className="rounded-xl bg-[#0B0B0B] border border-white/10 p-4 space-y-2">
+                <p className="font-bold uppercase tracking-wider text-[#F5D76E]">Customer Details</p>
+                <div className="flex justify-between gap-2">
+                  <span className="text-neutral-400">Name</span>
+                  <span className="text-white font-medium">{selectedPayuEntry.order?.customer_name || '—'}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-neutral-400">Mobile</span>
+                  <span className="text-white font-mono">{selectedPayuEntry.order?.customer_mobile || '—'}</span>
+                </div>
+                {selectedPayuEntry.order?.customer_email && (
+                  <div className="flex justify-between gap-2">
+                    <span className="text-neutral-400">Email</span>
+                    <span className="text-white font-mono truncate max-w-[180px]">{selectedPayuEntry.order.customer_email}</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="rounded-xl bg-[#0B0B0B] border border-white/10 p-4 space-y-2">
+                <p className="font-bold uppercase tracking-wider text-[#F5D76E]">PayU Gateway Record</p>
+                <div className="flex justify-between gap-2">
+                  <span className="text-neutral-400">Status</span>
+                  <span className="font-bold text-white">{selectedPayuEntry.payment.status}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-neutral-400">PayU txnid</span>
+                  <span className="text-white font-mono">{selectedPayuEntry.payment.txnid}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-neutral-400">mihpayid</span>
+                  <span className="text-white font-mono">{selectedPayuEntry.payment.mihpayid || '—'}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-neutral-400">Payment Mode</span>
+                  <span className="text-white uppercase">{selectedPayuEntry.payment.payment_mode || '—'}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-neutral-400">Bank Reference</span>
+                  <span className="text-white font-mono">{selectedPayuEntry.payment.bank_ref_num || '—'}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-neutral-400">Verified Via</span>
+                  <span className="text-white uppercase">{selectedPayuEntry.payment.verified_via || '—'}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-neutral-400">Amount</span>
+                  <span className="font-bold text-[#F5D76E]">{formatCurrency(selectedPayuEntry.payment.amount)}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-neutral-400">Timestamp</span>
+                  <span className="text-neutral-200">
+                    {new Date(selectedPayuEntry.payment.paid_at || selectedPayuEntry.payment.created_at).toLocaleString()}
+                  </span>
+                </div>
+                {selectedPayuEntry.payment.payment_message && (
+                  <div className="pt-1 border-t border-white/10 text-neutral-300">
+                    Message: {selectedPayuEntry.payment.payment_message}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2">
+              {onNavigateOrders && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedPayuId(null);
+                    onNavigateOrders();
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[#D4AF37]/40 text-[#F5D76E] text-xs font-bold hover:bg-[#D4AF37]/10"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  Open Orders Tab
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedPayuId(null)}
+                className="px-4 py-2 rounded-xl bg-[#D4AF37] text-[#0B0B0B] text-xs font-bold hover:bg-[#F5D76E]"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Historical Cashfree Transaction Details Modal */}
       {selectedEntry && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="luxury-card rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto border border-[#D4AF37]/40 p-5 sm:p-6 space-y-5">
@@ -406,7 +630,7 @@ export const AdminPayments: React.FC<AdminPaymentsProps> = ({
               </div>
 
               <div className="rounded-xl bg-[#0B0B0B] border border-white/10 p-4 space-y-2">
-                <p className="font-bold uppercase tracking-wider text-[#F5D76E]">Cashfree Transaction</p>
+                <p className="font-bold uppercase tracking-wider text-[#F5D76E]">Historical Cashfree Transaction</p>
                 <div className="flex justify-between gap-2">
                   <span className="text-neutral-400">Status</span>
                   <span className="font-bold text-white">{selectedEntry.payment.status}</span>

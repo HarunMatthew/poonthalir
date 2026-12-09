@@ -17,7 +17,37 @@ export type OrderStatus =
   | 'collected'
   | 'cancelled';
 
-export type PaymentMethod = 'pay_at_store' | 'cashfree_upi';
+export type PaymentMethod = 'pay_at_store' | 'payu_online' | 'cashfree_upi';
+
+export type PayuPaymentStatus = 'CREATED' | 'PENDING' | 'PAID' | 'FAILED' | 'CANCELLED' | 'EXPIRED';
+
+export interface PayuPaymentRecord {
+  id: string;
+  order_id: string;
+  order_number: string;
+  gateway: string;
+  txnid: string;
+  mihpayid: string | null;
+  amount: number;
+  net_amount_debit?: number | null;
+  additional_charges?: number | null;
+  currency: string;
+  status: PayuPaymentStatus;
+  unmapped_status?: string | null;
+  payment_mode: string | null;
+  bank_code?: string | null;
+  bank_ref_num: string | null;
+  error_code?: string | null;
+  payment_message: string | null;
+  verified_via: 'callback' | 'api' | 'webhook' | 'both' | null;
+  refund_request_id?: string | null;
+  refund_token?: string | null;
+  refund_status?: string | null;
+  expires_at?: string | null;
+  paid_at: string | null;
+  created_at: string;
+  updated_at?: string;
+}
 
 export type CashfreePaymentStatus = 'CREATED' | 'PENDING' | 'PAID' | 'FAILED' | 'CANCELLED' | 'EXPIRED';
 
@@ -41,7 +71,7 @@ export interface CashfreePaymentRecord {
   updated_at?: string;
 }
 
-export type PaymentStatus = 'pending_payment' | 'paid_at_store' | 'paid_upi' | 'paid_cashfree' | 'refunded';
+export type PaymentStatus = 'pending_payment' | 'paid_at_store' | 'paid_upi' | 'paid_cashfree' | 'paid_payu' | 'refunded';
 
 export type UpiAccountType = 'personal' | 'business';
 export type UpiAttemptStatus = 'PAYMENT_PENDING' | 'UTR_SUBMITTED' | 'EXPIRED' | 'CANCELLED' | 'PAID';
@@ -628,6 +658,14 @@ export interface CustomerOrder {
   admin_notes?: string | null;
   payment_method: PaymentMethod;
   payment_status: PaymentStatus;
+  customer_email?: string | null;
+  payment_gateway?: string | null;
+  payment_expires_at?: string | null;
+  stock_released?: boolean | number;
+  latest_payu_status?: PayuPaymentStatus | null;
+  latest_payu_txnid?: string | null;
+  latest_payu_mihpayid?: string | null;
+  latest_payu_mode?: string | null;
   latest_cashfree_status?: CashfreePaymentStatus | null;
   latest_cashfree_payment_id?: string | null;
   latest_cashfree_order_id?: string | null;
@@ -664,6 +702,7 @@ export interface ShoppingList {
 export interface CreateOrderRequest {
   customer_name: string;
   customer_mobile: string;
+  customer_email?: string;
   order_notes?: string;
   pickup_date: string;
   pickup_slot_id: string;
@@ -690,6 +729,8 @@ export interface CreateOrderResponse {
   pickup_date: string;
   pickup_slot_label: string;
   payment_method?: PaymentMethod;
+  payment_gateway?: string | null;
+  payment_expires_at?: string | null;
   customer_token?: string;
   payment_token?: string;
   whatsapp_notification?: {
@@ -725,6 +766,9 @@ export interface StorefrontPayload {
   products: Product[];
   promotions: Promotion[];
   holidays: StoreHoliday[];
+  online_payment_enabled?: boolean;
+  payu_enabled?: boolean;
+  payu_mode?: 'test' | 'production';
   cashfree_enabled?: boolean;
   cashfree_mode?: 'sandbox' | 'production';
   mode: BackendMode;
@@ -754,6 +798,9 @@ export interface AdminDashboardPayload {
   cashfreePayments?: CashfreePaymentRecord[];
   cashfreeConfigured?: boolean;
   cashfreeMode?: 'sandbox' | 'production';
+  payuPayments?: PayuPaymentRecord[];
+  payuConfigured?: boolean;
+  payuMode?: 'test' | 'production';
   whatsappConfigured?: boolean;
   mode: BackendMode;
 }

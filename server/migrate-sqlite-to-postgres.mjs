@@ -43,6 +43,8 @@ const TABLES_IN_ORDER = [
   'upi_payment_attempts',
   'cashfree_payments',
   'cashfree_webhook_events',
+  'payu_payments',
+  'payu_webhook_events',
   'whatsapp_senders',
   'whatsapp_notification_settings',
   'whatsapp_templates',
